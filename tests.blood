@@ -97,7 +97,9 @@ test "advanced readings cover context, cache reuse, requests and the power limit
     assert values.kv_cap == 262144.0
     assert values.reuse == 75.0
     assert values.requests == 298.0
+    assert values.answered == 1.0 && values.ram == -1.0
     let bare = readings(blank_figures(""))
+    assert bare.answered == 0.0
     assert bare.kv == -1.0
     assert bare.reuse == -1.0
 }

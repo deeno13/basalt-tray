@@ -121,7 +121,7 @@ priv fn readings(f: Figures) -> Readings {
         decode_last: flag(f.decode_last), prefill_last: flag(f.prefill_last),
         kv: whole(f.context), kv_cap: whole(f.context_cap),
         reuse: if prompt > 0.0 && f.reused.is_some() { whole(f.reused) / prompt * 100.0 } else { -1.0 },
-        requests: whole(f.requests),
+        requests: whole(f.requests), answered: flag(f.ok),
     }
 }
 

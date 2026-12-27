@@ -15,4 +15,4 @@ enum { OFF, IDLE, LOADED };
 
 // The numbers in one snapshot, all doubles. A negative one is a missing reading.
 enum { VRAM, VRAM_CAP, RAM, RAM_CAP, DECODE, PREFILL, GPU, CPU, TEMP_C, WATTS, QUEUE,
-       DECODE_LAST, PREFILL_LAST, WATTS_CAP, KV, KV_CAP, REUSE, REQUESTS, VALUE_COUNT };
+       DECODE_LAST, PREFILL_LAST, WATTS_CAP, KV, KV_CAP, REUSE, REQUESTS, ANSWERED, VALUE_COUNT };

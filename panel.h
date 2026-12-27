@@ -53,7 +53,7 @@ static void theme(void) {
 static void describe_panel(void) {
     static const wchar_t *const names[VALUE_COUNT] = { L"VRAM GiB", L"of", L"RAM GiB", L"of", L"Decode tok/s",
         L"Prefill tok/s", L"GPU percent", L"CPU percent", L"Temperature C", L"Power W", L"Queued", NULL, NULL,
-        L"Power limit W", L"Context tokens", L"of", L"Cache reuse percent", L"Requests" };
+        L"Power limit W", L"Context tokens", L"of", L"Cache reuse percent", L"Requests", NULL };
     wchar_t title[1024], field[64];
     swprintf_s(title, ARRAYSIZE(title), L"Basalt Tray, %ls, %ls", panel.advanced ? L"Advanced" : L"Simple", panel.status);
     for (int i = 0; i < (panel.advanced ? VALUE_COUNT : GPU); i++) {
@@ -883,7 +883,7 @@ void tray_update(const wchar_t *status, unsigned color, unsigned busy, unsigned 
             if (panel.samples == HISTORY) memmove(row, row+1, (HISTORY-1)*sizeof(double));
             double v = values[tracked[s]];
             // Speed traces show live work only. An answering but idle server draws zero.
-            if (s > 1 && values[RAM] >= 0 && (v < 0 || values[DECODE_LAST+s-2] > 0)) v = 0;
+            if (s > 1 && values[ANSWERED] > 0 && (v < 0 || values[DECODE_LAST+s-2] > 0)) v = 0;
             row[min(panel.samples,HISTORY-1)] = v;
         }
         if (panel.samples < HISTORY) ++panel.samples;

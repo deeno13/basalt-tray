@@ -54,4 +54,5 @@ priv struct Readings {
     kv_cap: f64,
     reuse: f64,
     requests: f64,
+    answered: f64, // 1 when /metrics answered, whatever readings it had
 }

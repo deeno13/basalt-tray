@@ -37,6 +37,14 @@ int main(void) {
     tray_update(L"Loading", 1, 4, 0, values);
     assert(panel.samples == HISTORY && panel.history[0][0] == 1);
     assert(panel.history[1][HISTORY-1] == 100-HISTORY && panel.busy);
+    // An answering server without a RAM reading still draws zero while idle. A silent one leaves a gap.
+    values[RAM] = values[PREFILL] = -1;
+    values[DECODE] = values[DECODE_LAST] = values[ANSWERED] = 1;
+    tray_update(L"Idle", 1, 0, 1, values);
+    assert(panel.history[2][HISTORY-1] == 0 && panel.history[3][HISTORY-1] == 0);
+    values[DECODE] = values[ANSWERED] = -1;
+    tray_update(L"Idle", 1, 0, 1, values);
+    assert(panel.history[2][HISTORY-1] == -1);
     // Starting a job from Load model must leave keyboard focus in the panel.
     panel.window = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, NULL, WS_POPUP | WS_VISIBLE,
                                    -32000, -32000, 1, 1, NULL, NULL, wc.hInstance, NULL);
