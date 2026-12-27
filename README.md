@@ -50,10 +50,12 @@ $env:BLOOD_CC = "$env:LOCALAPPDATA\Programs\LLVM-21.1.8\bin\clang.exe"
 & $blood test --release
 clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\callbacks.c -o "$env:TEMP\tray-callbacks.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus
 & "$env:TEMP\tray-callbacks.exe"
+clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\layout.c -o "$env:TEMP\tray-layout.exe" -luser32
+& "$env:TEMP\tray-layout.exe"
 & $blood build --release --opt z -o "$env:TEMP\basalt-tray.exe"
 ```
 
-Blood tests use JSON fixtures. The native test exercises direct and queued Windows callbacks on a hidden test window. The native test also covers the panel lists. Neither test sends server commands.
+Blood tests use JSON fixtures and an in-memory server, so they cover starting, stopping and loading without touching a real one. They also check that `contract.h` and `contract.blood`, the names and numbers that the C and Blood sides share, still match. `tests\layout.c` covers the panel's lists, layout and hit testing without opening a window. `tests\callbacks.c` exercises Windows callbacks, keyboard focus and one drawn frame on a hidden test window. No test sends commands to a server.
 
 To update, exit the running tray first, then replace your installed copy of `basalt-tray.exe` with the verified build. The single-instance mutex is local to the Windows session.
 

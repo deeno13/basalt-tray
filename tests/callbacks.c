@@ -7,15 +7,6 @@ unsigned tray_work(unsigned kind, const BYTE *input, size_t n, BYTE *output, siz
     abort();
 }
 
-// A list of models, with the current one checked. The last row is a command below a divider.
-static void send_models(unsigned request, unsigned count, unsigned checked) {
-    Row rows[200];
-    assert(count <= ARRAYSIZE(rows));
-    for (unsigned i = 0; i < count; ++i) rows[i] = (Row){ FIRST_MODEL+i, i == checked ? ITEM_CHECKED : 0, 0 };
-    rows[count-1] = (Row){ UNLOAD, ITEM_GROUP, 6 };
-    tray_list(request, rows, count, L"Model\0Unload model");
-}
-
 int main(void) {
     WNDCLASSW wc = { .lpfnWndProc = window_proc, .hInstance = GetModuleHandleW(NULL),
                      .lpszClassName = L"BasaltTrayCallbackTest" };
@@ -69,49 +60,43 @@ int main(void) {
     // Each list asks Blood for its own commands, and a choice reports its number.
     panel.dpi = 96;
     assert(panel_proc(panel.window, WM_COMMAND, MODELS+1, 0) == 0);
-    assert(panel.open == MODELS && tray_next() == SHOW_MODELS);
-    send_models(SHOW_MODELS, 100, 9);
-    // Every row arrives, however long the config is.
-    assert(panel.count == 100 && panel.items[99].id == UNLOAD && !wcscmp(panel.items[99].text, L"Unload model"));
-    int shown = visible_rows();
-    assert(shown < 100 && panel.first+shown == 10 && GetFocus() == panel.button[ROW+shown-1]);
+    assert(panel.list.open == MODELS && tray_next() == SHOW_MODELS);
+    Row models[20];
+    for (unsigned i = 0; i < 20; ++i) models[i] = (Row){ FIRST_MODEL+i, i == 9 ? ITEM_CHECKED : 0, 0 };
+    tray_list(SHOW_MODELS, models, 20, L"Model");
+    assert(panel.list.first == 5 && GetFocus() == panel.button[ROW+4]);
     move_focus(1); // Scrolls one row and stays on the last visible button.
-    assert(panel.first+shown == 11 && GetFocus() == panel.button[ROW+shown-1]);
-    assert(panel_proc(panel.window, WM_COMMAND, ROW+shown, 0) == 0);
-    assert(!panel.open && GetFocus() == panel.button[MODELS]);
-    assert(tray_next() == COMMAND+110);
-    // A late answer must not reopen a closed list, or change the one that is fading out.
-    send_models(SHOW_MODELS, 3, 0);
-    assert(!panel.open && panel.shown == MODELS && panel.count == 100);
+    assert(panel.list.first == 6 && GetFocus() == panel.button[ROW+4] && !IsWindowVisible(panel.button[ROW+5]));
+    // The invisible buttons sit where the rows are drawn.
+    Layout at = arrange(&panel.list, 0, FALSE);
+    RECT row = placed(&at, at.control[ROW+4], 96), button;
+    GetWindowRect(panel.button[ROW+4], &button);
+    MapWindowPoints(NULL, panel.window, (POINT *)&button, 2);
+    assert(EqualRect(&row, &button));
+    assert(panel_proc(panel.window, WM_COMMAND, ROW+5, 0) == 0);
+    assert(!panel.list.open && GetFocus() == panel.button[MODELS]);
+    assert(tray_next() == COMMAND+FIRST_MODEL+10);
+    // A late answer must not reopen the list.
+    tray_list(SHOW_MODELS, models, 20, L"Model");
+    assert(!panel.list.open && !IsWindowVisible(panel.button[ROW]));
     assert(panel_proc(panel.window, WM_COMMAND, MORE+1, 0) == 0);
     assert(tray_next() == SHOW_COMMANDS);
-    send_models(SHOW_MODELS, 3, 0);
-    assert(panel.fresh && panel.count == 100); // Still waiting for the commands.
-    // Disabled rows are skipped.
     tray_list(SHOW_COMMANDS, (Row[]){ { STOP, ITEM_DISABLED, 0 }, { CONFIG, ITEM_GROUP, 12 } }, 2, L"Stop server\0Open config");
     assert(GetFocus() == panel.button[ROW+1]);
     // Enter runs a command once. The repeats of a held key do nothing.
     SetWindowLongPtrW(panel.window, GWLP_WNDPROC, (LONG_PTR)panel_proc);
     SetWindowLongPtrW(panel.button[ROW+1], GWLP_ID, ROW+2);
     MSG enter = { .hwnd = panel.button[ROW+1], .message = WM_KEYDOWN, .wParam = VK_RETURN, .lParam = 1 << 30 };
-    assert(panel_input(&enter) && panel.open == MORE);
+    assert(panel_input(&enter) && panel.list.open == MORE);
     enter.lParam = 0;
-    assert(panel_input(&enter) && !panel.open && tray_next() == COMMAND+8);
-    // A scrolled list that fades while the view grows must not draw past its last item.
-    panel.shown = MODELS;
-    jump(VIEW, 0);
-    panel.open = MODELS;
-    send_models(SHOW_MODELS, 64, 0);
-    panel.open = 0;
-    panel.first = panel.count-visible_rows();
-    jump(LIST, 1);
-    jump(VIEW, 1);
-    panel.count = panel.first+1;
+    assert(panel_input(&enter) && !panel.list.open && tray_next() == COMMAND+CONFIG);
+    // A whole frame draws, with a list half faded.
+    jump(LIST, .5);
     assert(frame());
-    // The shadow counts as outside the panel.
+    // A click on the shadow closes the panel.
     ShowWindow(panel.window, SW_SHOWNA);
-    assert(panel_proc(panel.window, WM_LBUTTONDOWN, 0, MAKELPARAM(200, 300)) == 0 && !panel.closing);
-    assert(panel_proc(panel.window, WM_LBUTTONDOWN, 0, MAKELPARAM(5, 300)) == 0 && panel.closing);
+    assert(panel_proc(panel.window, WM_LBUTTONDOWN, 0, MAKELPARAM(200, 400)) == 0 && !panel.closing);
+    assert(panel_proc(panel.window, WM_LBUTTONDOWN, 0, MAKELPARAM(5, 400)) == 0 && panel.closing);
     DestroyWindow(panel.window);
     DestroyWindow(icon.hWnd);
     return 0;

@@ -1,3 +1,4 @@
+#pragma once
 // Everything the Blood side and the C side must agree on. contract.blood holds the same names,
 // and contract_tests.blood reads this file and fails when the two differ.
 

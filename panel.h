@@ -1,10 +1,8 @@
 // Native, modeless flyout. Blood supplies the readings and the lists on the UI thread.
-enum { SIMPLE, ADVANCED, MODELS, WEB_UI, MORE, ROW, ROWS = 12, CONTROL_COUNT = ROW + ROWS };
-enum { WIDTH = 400, COMPACT = 388, FULL = 668, ROW_HEIGHT = 38, GAP = 9, HISTORY = 41,
-       MARGIN = 20 }; // MARGIN is the transparent border that holds the shadow
+#include "layout.h"
+enum { HISTORY = 41 };
 enum { UI, STRONG, MONO, GLYPH };
 static const int tracked[] = { GPU, CPU, DECODE, PREFILL };
-typedef struct { unsigned id, flags; wchar_t text[256]; } Item;
 typedef struct { double from, to, now; ULONGLONG start; int ms; } Tween;
 typedef struct { HDC dc; HBITMAP bmp; DWORD *pixels; int w, h; } Canvas;
 enum { FADE, VIEW, LIST, DATA, MOOD, HOVER, PRESS = HOVER + CONTROL_COUNT, TWEENS = PRESS + CONTROL_COUNT };
@@ -18,13 +16,10 @@ static struct {
     POINT at;    // window position
     BOOL below;  // the panel hangs from the top edge, for a taskbar up there
     BOOL closing, still; // still: Windows animation effects are off
-    int open, count, first; // open is MODELS or MORE while that list is open, otherwise 0
-    int shown;   // the list being drawn, which outlives open while it fades out
-    BOOL fresh;  // open has changed and Blood has not sent the new items yet
+    List list;
     COLORREF tint; // status color before the current one
     Tween tween[TWEENS];
     double ox, oy; // drawing origin, in design units
-    Item *items;
 } panel;
 
 typedef struct { COLORREF bg, card, line, raised, hover, edge, ink, muted, ember, steel, warning, online; } Palette;
@@ -67,10 +62,7 @@ static void describe_panel(void) {
 }
 
 static double now(int t) { return panel.tween[t].now; }
-static double lerp(double a, double b, double t) { return a+(b-a)*t; }
-static int px(double n) { return (int)lround(n*panel.dpi/96); }
-static double height(void) { return lerp(COMPACT, FULL, now(VIEW)); }
-static double footer(void) { return height()-52; }
+static int px(double n) { return pixel(n, panel.dpi); }
 
 static void request_frame(void) {
     if (panel.window) SetTimer(panel.window, 1, 10, NULL);
@@ -375,12 +367,12 @@ static COLORREF target_color(void) {
 
 static COLORREF status_color(void) { return mix(panel.tint, target_color(), now(MOOD)); }
 
-static void draw_panel(void) {
-    double memory = lerp(212, 248, now(VIEW)), foot = footer();
+static void draw_panel(const Layout *l) {
+    double memory = lerp(212, 248, now(VIEW));
     // The alpha pass in present() rounds these corners.
-    box(0, 0, WIDTH, height(), 0, colors.line);
+    box(0, 0, WIDTH, l->height, 0, colors.line);
     double line = 96.0/panel.dpi*max(1,px(1));
-    box(line, line, WIDTH-2*line, height()-2*line, 9, colors.bg);
+    box(line, line, WIDTH-2*line, l->height-2*line, 9, colors.bg);
     logo(18, 18, 22, status_color());
     label(50, 14, 170, 30, 16, STRONG, colors.ink, DT_LEFT, L"Basalt Tray");
     surface(228, 13, 156, 32, 7, colors.card, colors.line);
@@ -396,52 +388,29 @@ static void draw_panel(void) {
         load_chart();
         statistics();
         // The footer uncovers these cards as it moves down.
-        box(line, foot-12, WIDTH-2*line, 100, 0, colors.bg);
-        box(line, height()-line, WIDTH-2*line, 100, 0, colors.line);
+        box(line, l->footer-12, WIDTH-2*line, 100, 0, colors.bg);
+        box(line, l->height-line, WIDTH-2*line, 100, 0, colors.line);
     }
 }
 
+static void draw_button(const Layout *l, int i);
+
 // The model and command lists open inside the panel, so readings stay live behind them.
-static int visible_rows(void) {
-    return min(panel.count, panel.shown == MODELS ? min(ROWS, (int)(footer()-135)/ROW_HEIGHT) : ROWS);
-}
-
-static RECT list_bounds(void) {
-    int h = 12+visible_rows()*ROW_HEIGHT;
-    for (int i = 1; i < panel.count; ++i) if (panel.items[i].flags & ITEM_GROUP) h += GAP;
-    if (panel.shown == MODELS) return (RECT){ 16, 108, 384, 108+h };
-    int foot = (int)lround(footer());
-    return (RECT){ 136, foot-6-h, 384, foot-6 };
-}
-
-static RECT bounds(int i) {
-    int y = (int)lround(footer());
-    const RECT fixed[] = { {230,15,306,43}, {306,15,382,43}, {16,56,384,104}, {16,y,196,y+36}, {204,y,384,y+36} };
-    if (i < ROW) return fixed[i];
-    RECT list = list_bounds();
-    y = list.top+6+(i-ROW)*ROW_HEIGHT;
-    for (int k = panel.first+1; k <= panel.first+i-ROW; ++k) if (panel.items[k].flags & ITEM_GROUP) y += GAP;
-    return (RECT){ list.left+6, y, list.right-(panel.count > visible_rows() ? 14 : 6), y+ROW_HEIGHT };
-}
-
-static void draw_button(int i);
-
-static void draw_list(void) {
-    RECT r = list_bounds();
+static void draw_list(const Layout *l) {
+    const List *list = &panel.list;
+    RECT r = l->list;
     int w = r.right-r.left, h = r.bottom-r.top;
-    // The view can grow while a scrolled list fades out, so stop at its last item.
-    int shown = min(visible_rows(), panel.count-panel.first);
     for (int i = 7; i > 0; --i)
         blend(r.left-i, r.top-i+4, w+2*i, h+2*i, 10+i, RGB(0,0,0), panel.light ? .024 : .1);
     surface(r.left, r.top, w, h, 9, colors.raised, colors.edge);
-    for (int i = 1; i < shown; ++i)
-        if (panel.items[panel.first+i].flags & ITEM_GROUP)
-            box(r.left+14, bounds(ROW+i).top-GAP/2-1, w-28, 1, 0, colors.edge);
-    if (panel.count > shown) {
-        double track = h-20, thumb = track*shown/panel.count;
-        box(r.right-9, r.top+10+(track-thumb)*panel.first/(panel.count-shown), 3, thumb, 1.5, colors.muted);
+    for (int i = 1; i < l->rows; ++i)
+        if (list->items[list->first+i].flags & ITEM_GROUP)
+            box(r.left+14, l->control[ROW+i].top-GAP/2-1, w-28, 1, 0, colors.edge);
+    if (list->count > l->rows) {
+        double track = h-20, thumb = track*l->rows/list->count;
+        box(r.right-9, r.top+10+(track-thumb)*list->first/(list->count-l->rows), 3, thumb, 1.5, colors.muted);
     }
-    for (int i = 0; i < shown; ++i) draw_button(ROW+i);
+    for (int i = 0; i < l->rows; ++i) draw_button(l, ROW+i);
 }
 
 static const wchar_t *command_glyph(unsigned id) {
@@ -464,19 +433,19 @@ static void busy_bar(double x, double y, double w) {
     box(x+max(0,a), y, min(w,a+length)-max(0,a), 2, 1, colors.ember);
 }
 
-static void draw_button(int i) {
-    RECT r = bounds(i);
+static void draw_button(const Layout *l, int i) {
+    RECT r = l->control[i];
     double w = r.right-r.left, h = r.bottom-r.top, hot = now(HOVER+i), inset = now(PRESS+i)*1.5;
     double ox = panel.ox, oy = panel.oy;
     panel.ox += r.left;
     panel.oy += r.top;
     BOOL tab = i <= ADVANCED, row = i >= ROW;
-    const Item *item = row ? &panel.items[panel.first+i-ROW] : NULL;
+    const Item *item = row ? &panel.list.items[panel.list.first+i-ROW] : NULL;
     BOOL off = item && item->flags & ITEM_DISABLED;
     BOOL focus = panel.button[i] && GetFocus() == panel.button[i] &&
                  !(SendMessageW(panel.button[i], WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
     // A list's button stays lit while the list is out.
-    if (!tab && i == panel.shown) hot = max(hot, now(LIST));
+    if (!tab && i == panel.list.shown) hot = max(hot, now(LIST));
     BOOL flat = colors.card == colors.bg;
     COLORREF rest = row ? colors.raised : colors.card, fill = mix(rest, colors.hover, hot);
     COLORREF border = focus ? colors.ink : flat ? mix(row ? rest : colors.line, colors.ember, hot) :
@@ -496,7 +465,7 @@ static void draw_button(int i) {
         label(36, 0, prompt ? 190 : 298, h-1, 14, STRONG, colors.ink, DT_LEFT, panel.status);
         if (prompt) label(226, 0, 106, h-1, 13, STRONG, colors.ember, DT_RIGHT, L"Load model");
         // The arrow flips as the list opens.
-        double tip = panel.shown == MODELS ? lerp(3, -3, now(LIST)) : 3;
+        double tip = panel.list.shown == MODELS ? lerp(3, -3, now(LIST)) : 3;
         if (panel.busy) busy_bar(16, 42, 336);
         else stroke((Point[]){ {X(341),Y(24-tip)}, {X(346.5),Y(24+tip)}, {X(352),Y(24-tip)} }, 3, 1.6, colors.muted);
     } else if (i == WEB_UI || i == MORE) {
@@ -573,25 +542,26 @@ static const Canvas *frame(void) {
     int w = px(WIDTH+2*MARGIN), h = px(FULL+2*MARGIN);
     if (!token && GdiplusStartup(&token, &(Startup){ .version = 1 }, NULL)) return NULL;
     if (!canvas(&scene, w, h) || !canvas(&layer, w, h)) return NULL;
-    panel.ox = MARGIN;
-    panel.oy = MARGIN+(panel.below ? 0 : FULL-height());
+    Layout at = arrange(&panel.list, now(VIEW), panel.below);
+    panel.ox = at.x;
+    panel.oy = at.y;
     draw_on(scene.dc);
-    draw_panel();
-    for (int i = 0; i < ROW; ++i) draw_button(i);
-    double out = panel.shown && panel.count ? now(LIST) : 0;
+    draw_panel(&at);
+    for (int i = 0; i < ROW; ++i) draw_button(&at, i);
+    double out = panel.list.shown && panel.list.count ? now(LIST) : 0;
     if (out > 0) {
         // Draw the list over a copy, then blend the copy back, so its parts fade as one.
         GdipFlush(gfx, 1);
         BitBlt(layer.dc, 0, 0, w, h, scene.dc, 0, 0, SRCCOPY);
         draw_on(layer.dc);
         double oy = panel.oy;
-        panel.oy += (panel.shown == MODELS ? -8 : 8)*(1-out);
-        draw_list();
+        panel.oy += (panel.list.shown == MODELS ? -8 : 8)*(1-out);
+        draw_list(&at);
         panel.oy = oy;
         GdipFlush(gfx, 1);
         GdiAlphaBlend(scene.dc, 0, 0, w, h, layer.dc, 0, 0, w, h, (BLENDFUNCTION){ AC_SRC_OVER, 0, (BYTE)lround(min(1,out*1.8)*255), 0 });
     }
-    double l = roundf(X(0)), t = roundf(Y(0)), r = roundf(X(WIDTH)), b = roundf(Y(height()));
+    double l = roundf(X(0)), t = roundf(Y(0)), r = roundf(X(WIDTH)), b = roundf(Y(at.height));
     draw_on(NULL);
     GdiFlush();
     shape_edges(&scene, l, t, r, b);
@@ -617,30 +587,28 @@ static void close_panel(void) {
 }
 
 // Places the invisible child buttons that take input and speak to accessibility clients.
-static void layout(void) {
+static void place(void) {
     describe_panel();
-    Tween view = panel.tween[VIEW];
-    jump(VIEW, view.to); // Input goes to where the controls will come to rest.
-    int shown = panel.open && !panel.fresh ? visible_rows() : 0;
-    if (shown) panel.first = max(0, min(panel.first, panel.count-shown));
-    double top = MARGIN+(panel.below ? 0 : FULL-height());
+    if (live(&panel.list)) scroll(&panel.list, 0, panel.advanced);
+    // Input goes to where the controls will come to rest, not to where they are mid-animation.
+    Layout at = arrange(&panel.list, panel.advanced, panel.below);
+    int rows = live(&panel.list) ? at.rows : 0;
     for (int i = 0; i < CONTROL_COUNT; i++) {
-        if (i >= ROW+shown) {
+        if (i >= ROW+rows) {
             ShowWindow(panel.button[i], SW_HIDE);
             continue;
         }
         if (i >= ROW) {
-            const Item *item = &panel.items[panel.first+i-ROW];
+            const Item *item = item_at(&panel.list, i-ROW);
             wchar_t name[300];
             swprintf_s(name, ARRAYSIZE(name), item->flags & ITEM_CHECKED ? L"%ls, loaded" : L"%ls", item->text);
             SetWindowTextW(panel.button[i], name);
             EnableWindow(panel.button[i], !(item->flags & ITEM_DISABLED));
         }
-        RECT r = bounds(i);
-        MoveWindow(panel.button[i], px(MARGIN+r.left), px(top+r.top), px(r.right)-px(r.left), px(r.bottom)-px(r.top), FALSE);
+        RECT r = placed(&at, at.control[i], panel.dpi);
+        MoveWindow(panel.button[i], r.left, r.top, r.right-r.left, r.bottom-r.top, FALSE);
         ShowWindow(panel.button[i], SW_SHOWNA);
     }
-    panel.tween[VIEW] = view;
     request_frame();
 }
 
@@ -651,29 +619,25 @@ static int control(HWND hwnd) {
 
 // kind is MODELS or MORE, or 0 to close. Blood answers the posted event with tray_list().
 static void open_list(int kind) {
-    int was = panel.open;
+    int was = panel.list.open;
     if (was && control(GetFocus()) >= ROW) SetFocus(panel.button[was]);
-    panel.open = kind;
-    panel.fresh = kind != 0;
+    expect_list(&panel.list, kind);
     if (kind) PostMessageW(icon.hWnd, ACTION_MSG, kind == MODELS ? SHOW_MODELS : SHOW_COMMANDS, 0);
     else animate(LIST, 0, 110);
-    layout();
+    place();
 }
 
 static void focus_item(int item) {
-    int shown = visible_rows();
-    if (item < panel.first) panel.first = item;
-    if (item >= panel.first+shown) panel.first = item-shown+1;
-    layout();
-    SetFocus(panel.button[ROW+item-panel.first]);
+    reveal(&panel.list, item, panel.advanced);
+    place();
+    SetFocus(panel.button[ROW+item-panel.list.first]);
 }
 
 static void move_focus(int step) {
-    if (panel.fresh) return;
+    if (!live(&panel.list)) return;
     int focused = control(GetFocus());
-    int i = focused >= ROW ? panel.first+focused-ROW+step : step > 0 ? 0 : panel.count-1;
-    while (i >= 0 && i < panel.count && (panel.items[i].flags & ITEM_DISABLED)) i += step;
-    if (i >= 0 && i < panel.count) focus_item(i);
+    int item = next_item(&panel.list, focused >= ROW ? panel.list.first+focused-ROW : -1, step);
+    if (item >= 0) focus_item(item);
 }
 
 static BOOL panel_input(MSG *m) {
@@ -693,7 +657,7 @@ static BOOL panel_input(MSG *m) {
     SendMessageW(panel.window, WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS), 0);
     WPARAM key = m->wParam;
     if (key == VK_ESCAPE) {
-        if (panel.open) open_list(0);
+        if (panel.list.open) open_list(0);
         else close_panel();
         return TRUE;
     }
@@ -704,7 +668,7 @@ static BOOL panel_input(MSG *m) {
     }
     if (key == VK_TAB || key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN) {
         BOOL back = key == VK_LEFT || key == VK_UP || (key == VK_TAB && GetKeyState(VK_SHIFT) < 0);
-        if (panel.open) move_focus(back ? -1 : 1);
+        if (panel.list.open) move_focus(back ? -1 : 1);
         else SetFocus(GetNextDlgTabItem(panel.window, m->hwnd, back));
         return TRUE;
     }
@@ -720,17 +684,15 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (LOWORD(w) == WA_INACTIVE) close_panel();
         return 0;
     case WM_LBUTTONDOWN: {
-        // The shadow around the panel counts as outside.
-        double top = MARGIN+(panel.below ? 0 : FULL-height());
-        RECT inside = { px(MARGIN), px(top), px(MARGIN+WIDTH), px(top+height()) };
-        if (!PtInRect(&inside, (POINT){ GET_X_LPARAM(l), GET_Y_LPARAM(l) })) close_panel();
-        else if (panel.open) open_list(0);
+        Layout at = arrange(&panel.list, now(VIEW), panel.below);
+        if (!on_panel(&at, (POINT){ GET_X_LPARAM(l), GET_Y_LPARAM(l) }, panel.dpi)) close_panel();
+        else if (panel.list.open) open_list(0);
         return 0;
     }
     case WM_MOUSEWHEEL:
-        if (panel.open && panel.count > visible_rows()) {
-            panel.first += GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1;
-            layout();
+        if (live(&panel.list)) {
+            scroll(&panel.list, GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1, panel.advanced);
+            place();
         }
         return 0;
     case WM_TIMER: {
@@ -761,12 +723,12 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             RegSetKeyValueW(HKEY_CURRENT_USER, PREFS, L"Advanced", REG_DWORD, &panel.advanced, sizeof(DWORD));
             open_list(0);
         } else if (i == MODELS || i == MORE) {
-            open_list(panel.open == i ? 0 : i);
+            open_list(panel.list.open == i ? 0 : i);
         } else if (i == WEB_UI) {
             ShowWindow(hwnd, SW_HIDE); // Opening the browser can block, so skip the fade.
             PostMessageW(icon.hWnd, ACTION_MSG, OPEN_WEB, 0);
-        } else if (i >= ROW && panel.open && !panel.fresh && panel.first+i-ROW < panel.count) {
-            unsigned id = panel.items[panel.first+i-ROW].id;
+        } else if (i >= ROW && item_at(&panel.list, i-ROW)) {
+            unsigned id = item_at(&panel.list, i-ROW)->id;
             open_list(0);
             PostMessageW(icon.hWnd, ACTION_MSG, COMMAND+id, 0);
         }
@@ -823,7 +785,7 @@ void tray_panel(void) {
     panel.still = !moving;
     panel.hover = -1;
     panel.closing = FALSE;
-    panel.open = panel.shown = panel.count = panel.first = 0;
+    panel.list = (List){ .items = panel.list.items };
     for (int i = LIST; i < TWEENS; ++i) jump(i, 0);
     jump(VIEW, panel.advanced);
     jump(DATA, 1);
@@ -847,7 +809,7 @@ void tray_panel(void) {
     SetWindowPos(panel.window, HWND_TOPMOST, panel.at.x, panel.at.y, px(WIDTH+2*MARGIN), px(FULL+2*MARGIN), SWP_NOACTIVATE);
     theme();
     panel.tint = target_color();
-    layout();
+    place();
     present();
     ShowWindow(panel.window, SW_SHOW);
     SetForegroundWindow(panel.window);
@@ -892,39 +854,24 @@ void tray_update(const wchar_t *status, unsigned color, unsigned busy, unsigned 
     if (changed) {
         sync_busy();
         // The open list offers different commands in each state.
-        if (panel.open == MODELS && panel.busy) open_list(0);
-        else if (panel.open) PostMessageW(icon.hWnd, ACTION_MSG, panel.open == MODELS ? SHOW_MODELS : SHOW_COMMANDS, 0);
+        if (panel.list.open == MODELS && panel.busy) open_list(0);
+        else if (panel.list.open) PostMessageW(icon.hWnd, ACTION_MSG, panel.list.open == MODELS ? SHOW_MODELS : SHOW_COMMANDS, 0);
     }
     request_frame();
 }
 
 // Answers SHOW_MODELS or SHOW_COMMANDS with the whole list.
 void tray_list(unsigned request, const Row *rows, size_t count, const wchar_t *labels) {
-    // The list may have closed, or switched, since the request was posted.
-    if (panel.open != (request == SHOW_MODELS ? MODELS : MORE)) return;
-    Item *items = realloc(panel.items, max(count,1)*sizeof *items);
-    if (!items) return;
-    panel.items = items;
-    panel.count = (int)count;
-    for (size_t i = 0; i < count; ++i) {
-        items[i].id = rows[i].id;
-        items[i].flags = rows[i].flags;
-        wcsncpy_s(items[i].text, ARRAYSIZE(items[i].text), labels+rows[i].label, _TRUNCATE);
-    }
-    if (!panel.fresh) { // A refresh keeps the current row.
-        layout();
+    int answer = receive(&panel.list, request, rows, count, labels);
+    if (answer == REFRESHED) { // keeps the current row
+        place();
         if (control(GetFocus()) < ROW || !IsWindowEnabled(GetFocus()) || !IsWindowVisible(GetFocus())) move_focus(-1);
-        return;
     }
-    panel.fresh = FALSE;
-    panel.shown = panel.open;
-    panel.first = 0;
-    for (int i = ROW; i < CONTROL_COUNT; ++i) jump(HOVER+i, 0);
-    jump(LIST, 0);
-    animate(LIST, 1, 170);
-    layout();
-    int start = 0;
-    for (int i = 0; i < panel.count; ++i) if (panel.items[i].flags & ITEM_CHECKED) start = i;
-    while (start < panel.count-1 && (panel.items[start].flags & ITEM_DISABLED)) ++start;
-    if (panel.count) focus_item(start);
+    if (answer == OPENED) {
+        for (int i = ROW; i < CONTROL_COUNT; ++i) jump(HOVER+i, 0);
+        jump(LIST, 0);
+        animate(LIST, 1, 170);
+        place();
+        if (count) focus_item(start_item(&panel.list));
+    }
 }
