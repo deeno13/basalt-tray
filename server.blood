@@ -8,6 +8,17 @@ priv const LOAD: u32 = 4
 priv const UNLOAD: u32 = 5
 priv const STOP_EXIT: u32 = 6
 
+// What a job reports besides 0 for success.
+priv const UNREACHABLE: u32 = 1
+priv const REFUSED: u32 = 2
+priv const UNVERIFIED: u32 = 10
+priv const NOT_STOPPED: u32 = 11
+priv const STILL_PAUSED: u32 = 12
+
+// Nanoseconds to wait for a new server to answer, and for a paused one to resume.
+priv const START_WAIT: u64 = 90000000000
+priv const WAKE_WAIT: u64 = 30000000000
+
 priv fn install_root() -> str needs { std.sys.Env } {
     let root = std.os.env("BASALT_TRAY_ROOT") ?? r"C:\Basalt-Ada"
     root.strip_suffix("\\") ?? root
@@ -85,72 +96,8 @@ priv fn active(models: Models) -> str {
     ""
 }
 
-priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
-
-priv extern service Net {
-    fn open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen";
-    fn connect(session: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect";
-    fn request(conn: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest";
-    fn timeouts(h: u64, resolve: i32, connect: i32, send: i32, recv: i32) -> i32 = "WinHttpSetTimeouts";
-    fn option(h: u64, key: u32, mut value: u32, size: u32) -> i32 = "WinHttpSetOption";
-    fn send(h: u64, @ptr headers: [u16], n: u32, @ptr body: [u8], size: u32, total: u32, ctx: u64) -> i32 = "WinHttpSendRequest";
-    fn receive(h: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse";
-    fn query(h: u64, what: u32, name: u64, mut value: u32, mut size: u32, idx: u64) -> i32 = "WinHttpQueryHeaders";
-    fn read(h: u64, @ptr mut buffer: [u8], size: u32, mut count: u32) -> i32 = "WinHttpReadData";
-    fn close(h: u64) -> i32 = "WinHttpCloseHandle";
-    fn start(@ptr root: [u16], @ptr command: [u16]) -> i32 = "tray_launch";
-    fn listener(port: u16, @ptr engine: [u16], @ptr config: [u16]) -> u64 = "tray_listener";
-    fn stop(h: u64, port: u16) -> i32 = "tray_stop";
-    fn release(h: u64) -> i32 = "CloseHandle";
-    fn sleep(ms: u32) = "Sleep";
-    fn now() -> u64 = "GetTickCount64";
-}
-
-@derive(Copy)
-priv struct Offline {}
-@derive(Copy)
-priv struct Invalid {}
-
-/// Synchronous WinHTTP is confined to the two worker slots. Never use a proxy or follow redirects.
-priv fn http(port: u16, path: str, body: str) -> str needs { Net } fails { Offline, Invalid } {
-    let session = Net.open(wide("Basalt-Ada Tray"), 1, 0, 0, 0)
-    if session == 0 { fail Invalid {} }
-    defer Net.close(session)
-    let conn = Net.connect(session, wide("127.0.0.1"), port, 0)
-    if conn == 0 { fail Invalid {} }
-    defer Net.close(conn)
-    let post = !body.is_empty()
-    let req = Net.request(conn, wide(if post { "POST" } else { "GET" }), wide(path), 0, 0, 0, 0)
-    if req == 0 { fail Invalid {} }
-    defer Net.close(req)
-    let policy: u32 = 0 // WINHTTP_OPTION_REDIRECT_POLICY_NEVER
-    if Net.option(req, 88, mut policy, 4) == 0 ||
-        Net.timeouts(req, 1000, 1200, 3000, if post { 300000 } else { 2500 }) == 0 { fail Invalid {} }
-    let headers = "Content-Type: application/json\r\n"
-    let bytes = std.bytes.of_str(body)
-    let n = bytes.len().to_u32()
-    if Net.send(req, wide(headers), headers.len().to_u32(), bytes, n, n, 0) == 0 { fail Offline {} }
-    defer keep(bytes)
-    if Net.receive(req, 0) == 0 { fail Invalid {} }
-    let status: u32 = 0
-    let size: u32 = 4
-    if Net.query(req, 0x20000013, 0, mut status, mut size, 0) == 0 || status != 200 { fail Invalid {} }
-    let data = std.bytes.Bytes.new()
-    let buf = Vec.filled<u8>(8192, 0)
-    loop {
-        let count: u32 = 0
-        if Net.read(req, mut buf, 8192, mut count) == 0 { fail Invalid {} }
-        if count == 0 { break }
-        data.push_bytes(buf[0..count.to_u64()])
-        if data.len() > 4194304 { fail Invalid {} }
-    }
-    data.to_str() catch { std.Malformed {} => fail Invalid {} }
-}
-
-priv fn keep(_bytes: Vec<u8>) {}
-
-priv fn models(port: u16) -> Models needs { Net } fails { Invalid, Offline } {
-    let body = http(port, "/v1/models", "")?
+priv fn models(port: u16) -> Models needs { Server } fails { Invalid, Offline } {
+    let body = Server.request(port, "/v1/models", "")?
     let parsed = std.json.decode<Models>(body) catch {
         std.json.Bad { .. } => fail Invalid {}
     }
@@ -255,7 +202,7 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
               requests: count(c, "totals", "requests") }
 }
 
-priv fn ensure_ready(port: u16) needs { Net, std.sys.Env } fails { Invalid, Offline } {
+priv fn ensure_ready(port: u16) needs { Server, std.sys.Clock } fails { Invalid, Offline } {
     let running = try {
         let _ = models(port)?
         true
@@ -264,55 +211,52 @@ priv fn ensure_ready(port: u16) needs { Net, std.sys.Env } fails { Invalid, Offl
         Offline {} => false,
     }
     if running { return }
-    let root = install_root()
-    let cmd = "\"${engine_path(root)}\" serve --config \"${config_path(root)}\" --lazy"
-    if Net.start(wide(root), wide(cmd)) == 0 { fail Invalid {} }
-    let deadline = Net.now() + 90000
-    while Net.now() < deadline {
-        Net.sleep(500)
+    if !Server.launch() { fail Invalid {} }
+    let deadline = std.sys.Clock.now() + START_WAIT
+    while std.sys.Clock.now() < deadline {
+        std.time.sleep(std.time.millis(500))
         let ready: Option<Models> = try models(port)
         if ready.is_some() { return }
     }
     fail Offline {}
 }
 
-priv fn stop_server(port: u16) -> u32 needs { Net, std.sys.Env } {
+priv fn stop_server(port: u16) -> u32 needs { Server, std.sys.Clock } {
     // Pin the verified port owner before pausing. A busy engine must stay alive.
-    let root = install_root()
-    let h = Net.listener(port, wide(engine_path(root)), wide(config_path(root)))
-    if h == 0 { return 10 }
-    defer Net.release(h)
+    let h = Server.claim(port)
+    if h == 0 { return UNVERIFIED }
+    defer Server.release(h)
     // /pause also blocks admission when it reports "busy". Let a running
     // request refuse /v1/unload first, without changing admission at all.
     let current: Option<Models> = try models(port)
-    let .Some(rows) = current else { return 10 }
+    let .Some(rows) = current else { return UNVERIFIED }
     for row in rows.data {
-        if row.status.value == "loading" { return 11 }
+        if row.status.value == "loading" { return NOT_STOPPED }
         if row.status.value == "loaded" {
             let body = std.json.encode(Target { model: row.id.clone() })
-            if (http(port, "/v1/unload", body) ?? "").is_empty() { return 11 }
+            if (Server.request(port, "/v1/unload", body) ?? "").is_empty() { return NOT_STOPPED }
         }
     }
-    let answer = http(port, "/pause", r#"{"unload":true}"#) ?? ""
+    let answer = Server.request(port, "/pause", r#"{"unload":true}"#) ?? ""
     let reply = std.json.decode<Pause>(answer) ?? Pause { unload: "unknown" }
     if reply.unload == "unloaded" || reply.unload == "not loaded" {
-        if Net.stop(h, port) != 0 { return 0 }
+        if Server.kill(h, port) { return 0 }
     }
-    let deadline = Net.now() + 30000
-    while Net.now() < deadline {
-        if !(http(port, "/wake", "{}") ?? "").is_empty() { return 11 }
-        Net.sleep(1000)
+    let deadline = std.sys.Clock.now() + WAKE_WAIT
+    while std.sys.Clock.now() < deadline {
+        if !(Server.request(port, "/wake", "{}") ?? "").is_empty() { return NOT_STOPPED }
+        std.time.sleep(std.time.millis(1000))
     }
-    12
+    STILL_PAUSED
 }
 
-priv fn work(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Net, std.sys.Env } fails { Invalid, Offline } {
+priv fn work(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server, std.sys.Clock } fails { Invalid, Offline } {
     if kind == POLL {
         let name = active(models(port)?)
         // The figures are best-effort: a server that answers /v1/models but not /metrics
         // still reports its state, with ok false.
         let figures = try {
-            let body = http(port, "/metrics", "")?
+            let body = Server.request(port, "/metrics", "")?
             poll_figures(body, name)?
         } catch {
             Offline {} => blank_figures(name),
@@ -330,18 +274,12 @@ priv fn work(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { 
     if kind == STOP || kind == STOP_EXIT { return stop_server(port) }
     if kind == LOAD || kind == UNLOAD {
         let path = if kind == LOAD { "/v1/load" } else { "/v1/unload" }
-        let _ = http(port, path, std.json.encode(Target { model: alias.clone() }))?
+        let _ = Server.request(port, path, std.json.encode(Target { model: alias.clone() }))?
     }
     0
 }
 
-/// Win32 invokes this on a worker with a private copy of the selected alias.
-@export("tray_work")
-pub fn tray_work(kind: u32, input: [u8], mut output: [u8]) -> u32 {
-    provide { Net, std.sys.Host } {
-        // Use one port throughout a job, including listener verification and shutdown.
-        let port = server_port(config_text())
-        let alias = std.text.from_utf8_slice(input) ?? ""
-        work(port, kind, alias, mut output) catch { Offline {} => 1, Invalid {} => 2 }
-    }
+/// Runs one job and folds its failures into the result code the panel explains.
+priv fn finish(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server, std.sys.Clock } {
+    work(port, kind, alias, mut output) catch { Offline {} => UNREACHABLE, Invalid {} => REFUSED }
 }

@@ -35,7 +35,7 @@ priv struct State {
 }
 
 priv fn status(code: u32, name: str) -> State {
-    if code == 1 { return State { label: "Server stopped" } }
+    if code == UNREACHABLE { return State { label: "Server stopped" } }
     if code != 0 { return State { label: "Server unavailable" } }
     if name.is_empty() { return State { color: 1, label: "Idle (no model loaded)" } }
     State { color: 2, label: "Loaded: $name", name: name.clone() }
@@ -242,10 +242,10 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
             if code == 0 && done == STOP_EXIT { return }
             if code != 0 {
                 let message = match code {
-                    10 => "Could not verify this Basalt installation owns the configured port. Nothing was stopped.",
-                    11 => "Could not stop safely. Check for active requests and try again.",
-                    12 => "Basalt may still be paused. Resume it in the Web UI after active requests finish.",
-                    1 => "Could not reach Basalt. Check the server log and configured port.",
+                    UNVERIFIED => "Could not verify this Basalt installation owns the configured port. Nothing was stopped.",
+                    NOT_STOPPED => "Could not stop safely. Check for active requests and try again.",
+                    STILL_PAUSED => "Basalt may still be paused. Resume it in the Web UI after active requests finish.",
+                    UNREACHABLE => "Could not reach Basalt. Check the server log and configured port.",
                     _ => "Basalt did not complete the request. Check the config and logs.",
                 }
                 Shell.error(wide(message))

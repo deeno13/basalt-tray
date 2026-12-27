@@ -1,0 +1,106 @@
+namespace tray
+
+/// The request could not be sent, usually because nothing listens on the port.
+@derive(Copy)
+priv struct Offline {}
+/// The request went out, but no usable Basalt answer came back.
+@derive(Copy)
+priv struct Invalid {}
+
+/// Everything server control asks of the machine. Server.Live asks Windows and the tests
+/// answer from memory, so the rules in server.blood never touch a real process.
+priv service Server {
+    /// Sends one request over loopback. A body makes it a POST.
+    fn request(port: u16, path: str, body: str) -> str fails { Offline, Invalid };
+    /// Starts the installed server without waiting for it to answer.
+    fn launch() -> bool;
+    /// Pins the process that listens on the port, or returns 0 when it is not this installation.
+    fn claim(port: u16) -> u64;
+    /// Ends a claimed process that still owns the port, and waits until it is gone.
+    fn kill(h: u64, port: u16) -> bool;
+    /// Lets go of a claimed process.
+    fn release(h: u64);
+}
+
+priv layer Server.Live: Server needs { Net, std.sys.Env } {
+    fn request(port: u16, path: str, body: str) -> str fails { Offline, Invalid } { http(port, path, body)? }
+    fn launch() -> bool {
+        let root = install_root()
+        let cmd = "\"${engine_path(root)}\" serve --config \"${config_path(root)}\" --lazy"
+        Net.start(wide(root), wide(cmd)) != 0
+    }
+    fn claim(port: u16) -> u64 {
+        let root = install_root()
+        Net.listener(port, wide(engine_path(root)), wide(config_path(root)))
+    }
+    fn kill(h: u64, port: u16) -> bool { Net.stop(h, port) != 0 }
+    fn release(h: u64) { let _ = Net.release(h) }
+}
+
+priv extern service Net {
+    fn open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen";
+    fn connect(session: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect";
+    fn request(conn: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest";
+    fn timeouts(h: u64, resolve: i32, connect: i32, send: i32, recv: i32) -> i32 = "WinHttpSetTimeouts";
+    fn option(h: u64, key: u32, mut value: u32, size: u32) -> i32 = "WinHttpSetOption";
+    fn send(h: u64, @ptr headers: [u16], n: u32, @ptr body: [u8], size: u32, total: u32, ctx: u64) -> i32 = "WinHttpSendRequest";
+    fn receive(h: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse";
+    fn query(h: u64, what: u32, name: u64, mut value: u32, mut size: u32, idx: u64) -> i32 = "WinHttpQueryHeaders";
+    fn read(h: u64, @ptr mut buffer: [u8], size: u32, mut count: u32) -> i32 = "WinHttpReadData";
+    fn close(h: u64) -> i32 = "WinHttpCloseHandle";
+    fn start(@ptr root: [u16], @ptr command: [u16]) -> i32 = "tray_launch";
+    fn listener(port: u16, @ptr engine: [u16], @ptr config: [u16]) -> u64 = "tray_listener";
+    fn stop(h: u64, port: u16) -> i32 = "tray_stop";
+    fn release(h: u64) -> i32 = "CloseHandle";
+}
+
+priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+
+/// Synchronous WinHTTP is confined to the two worker slots. Never use a proxy or follow redirects.
+priv fn http(port: u16, path: str, body: str) -> str needs { Net } fails { Offline, Invalid } {
+    let session = Net.open(wide("Basalt-Ada Tray"), 1, 0, 0, 0)
+    if session == 0 { fail Invalid {} }
+    defer Net.close(session)
+    let conn = Net.connect(session, wide("127.0.0.1"), port, 0)
+    if conn == 0 { fail Invalid {} }
+    defer Net.close(conn)
+    let post = !body.is_empty()
+    let req = Net.request(conn, wide(if post { "POST" } else { "GET" }), wide(path), 0, 0, 0, 0)
+    if req == 0 { fail Invalid {} }
+    defer Net.close(req)
+    let policy: u32 = 0 // WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+    if Net.option(req, 88, mut policy, 4) == 0 ||
+        Net.timeouts(req, 1000, 1200, 3000, if post { 300000 } else { 2500 }) == 0 { fail Invalid {} }
+    let headers = "Content-Type: application/json\r\n"
+    let bytes = std.bytes.of_str(body)
+    let n = bytes.len().to_u32()
+    if Net.send(req, wide(headers), headers.len().to_u32(), bytes, n, n, 0) == 0 { fail Offline {} }
+    defer keep(bytes)
+    if Net.receive(req, 0) == 0 { fail Invalid {} }
+    let status: u32 = 0
+    let size: u32 = 4
+    if Net.query(req, 0x20000013, 0, mut status, mut size, 0) == 0 || status != 200 { fail Invalid {} }
+    let data = std.bytes.Bytes.new()
+    let buf = Vec.filled<u8>(8192, 0)
+    loop {
+        let count: u32 = 0
+        if Net.read(req, mut buf, 8192, mut count) == 0 { fail Invalid {} }
+        if count == 0 { break }
+        data.push_bytes(buf[0..count.to_u64()])
+        if data.len() > 4194304 { fail Invalid {} }
+    }
+    data.to_str() catch { std.Malformed {} => fail Invalid {} }
+}
+
+priv fn keep(_bytes: Vec<u8>) {}
+
+/// Win32 invokes this on a worker with a private copy of the selected alias.
+@export("tray_work")
+pub fn tray_work(kind: u32, input: [u8], mut output: [u8]) -> u32 {
+    provide { Net, Server.Live, std.sys.Host } {
+        // Use one port throughout a job, including listener verification and shutdown.
+        let port = server_port(config_text())
+        let alias = std.text.from_utf8_slice(input) ?? ""
+        finish(port, kind, alias, mut output)
+    }
+}
