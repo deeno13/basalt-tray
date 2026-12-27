@@ -368,7 +368,8 @@ static void draw_button(HDC dc, int i, UINT state) {
     BOOL chosen = i == (panel.advanced ? ADVANCED : SIMPLE) || (panel.open && i == panel.open);
     COLORREF under = tab ? colors.card : row ? colors.raised : colors.bg;
     COLORREF fill = hot || chosen ? colors.hover : row ? colors.raised : colors.card;
-    COLORREF border = focus ? colors.ink : tab || row ? fill : colors.line;
+    BOOL flat = colors.card == colors.bg; // High contrast has no fill to show hover or selection.
+    COLORREF border = focus ? colors.ink : flat && (hot || chosen) ? colors.ember : tab || row ? fill : colors.line;
     COLORREF fg = off ? mix(under, colors.muted, .6) : tab && !chosen && !hot ? colors.muted : colors.ink;
     box(dc, 0, 0, w, h, 0, under);
     surface(dc, tab ? 1 : 0, tab ? 1 : 0, w-(tab ? 2 : 0), h-(tab ? 2 : 0), i == MODELS ? 8 : 6, fill, border);
@@ -379,7 +380,9 @@ static void draw_button(HDC dc, int i, UINT state) {
         box(dc, 16, 20, 8, 8, 4, status_color());
         label(dc, 36, 0, prompt ? 190 : 298, h-1, 14, STRONG, colors.ink, DT_LEFT, panel.status);
         if (prompt) label(dc, 226, 0, 106, h-1, 13, STRONG, colors.ember, DT_RIGHT, L"Load model");
-        if (!panel.busy) label(dc, 336, 1, 20, h, 12, GLYPH, colors.muted, DT_CENTER, panel.open == MODELS ? L"\xE70E" : L"\xE70D");
+        int tip = panel.open == MODELS ? -3 : 3;
+        POINT arrow[] = { {at(341),at(24-tip)}, {at(346.5),at(24+tip)}, {at(352),at(24-tip)} };
+        if (shapes() && !panel.busy) stroke(dc, arrow, 3, 1.6, colors.muted);
     } else if (!row) {
         double x = i == WEB_UI ? 53 : 60;
         label(dc, x, 1, 20, h, 15, GLYPH, fg, DT_CENTER, i == WEB_UI ? L"\xE774" : L"\xE712");
@@ -392,7 +395,8 @@ static void draw_button(HDC dc, int i, UINT state) {
             box(dc, 13, 22, 12, 2, 0, fg);
         } else if (item->id >= 100) {
             hexagon(dc, 19, h/2, 6, item->flags & ITEM_CHECKED ? colors.online : hot ? colors.muted : colors.edge);
-            if (item->flags & ITEM_CHECKED) label(dc, w-32, 1, 20, h, 13, GLYPH, colors.online, DT_CENTER, L"\xE73E");
+            POINT check[] = { {at(w-28),at(h/2)}, {at(w-24),at(h/2+4)}, {at(w-16),at(h/2-5)} };
+            if (shapes() && item->flags & ITEM_CHECKED) stroke(dc, check, 3, 1.75, colors.online);
         } else {
             label(dc, 9, 1, 20, h, 15, GLYPH, fg, DT_CENTER, command_glyph(item->id));
         }
@@ -526,7 +530,8 @@ static BOOL panel_input(MSG *m) {
         return TRUE;
     }
     if (key == VK_RETURN && m->hwnd != panel.window) {
-        SendMessageW(m->hwnd, BM_CLICK, 0, 0);
+        // A held key must not go on to run the first command of the list it opened.
+        if (!(m->lParam & (1 << 30))) SendMessageW(m->hwnd, BM_CLICK, 0, 0);
         return TRUE;
     }
     if (key == VK_TAB || key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN) {

@@ -74,6 +74,13 @@ int main(void) {
     tray_item(8, ITEM_GROUP, L"Open config");
     tray_list(0);
     assert(GetFocus() == panel.button[ROW+1]);
+    // Enter runs a command once. The repeats of a held key do nothing.
+    SetWindowLongPtrW(panel.window, GWLP_WNDPROC, (LONG_PTR)panel_proc);
+    SetWindowLongPtrW(panel.button[ROW+1], GWLP_ID, ROW+2);
+    MSG enter = { .hwnd = panel.button[ROW+1], .message = WM_KEYDOWN, .wParam = VK_RETURN, .lParam = 1 << 30 };
+    assert(panel_input(&enter) && panel.open == MORE);
+    enter.lParam = 0;
+    assert(panel_input(&enter) && !panel.open && tray_next() == COMMAND+8);
     DestroyWindow(panel.window);
     DestroyWindow(icon.hWnd);
     return 0;
