@@ -57,6 +57,29 @@ clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\layout.c -o "$env:TEMP\tray-l
 
 Blood tests use JSON fixtures and an in-memory server, so they cover starting, stopping and loading without touching a real one. They also check that `contract.h` and `contract.blood`, the names and numbers that the C and Blood sides share, still match. `tests\layout.c` covers the panel's lists, layout and hit testing without opening a window. `tests\callbacks.c` exercises Windows callbacks, keyboard focus and one drawn frame on a hidden test window. No test sends commands to a server.
 
+### Look at the panel
+
+The files in `tools\` help when you change how the panel looks or moves. `tools\sheet.c` draws its states and animations in both themes to PNG files without opening a window, and prints the time per frame.
+
+```powershell
+$pictures = New-Item -ItemType Directory -Force "$env:TEMP\tray-pictures"
+clang.exe -O2 -Wall -Wextra -Werror -fuse-ld=lld tools\sheet.c -o "$env:TEMP\tray-sheet.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus
+& "$env:TEMP\tray-sheet.exe" $pictures
+```
+
+To try a build without a GPU or a real server, run `tools\fake_server.py` with Python 3 and leave it open. It answers on port 18099 with made-up models and readings. In another window, exit any running tray, then start the build with the folder the server printed:
+
+```powershell
+$env:BASALT_TRAY_ROOT = "$env:TEMP\basalt-tray-fake"
+$tray = Start-Process "$env:TEMP\basalt-tray.exe" -PassThru
+.\tools\drive.ps1 -ProcId $tray.Id -Clicks 1,3 -Out "$env:TEMP\tray-panel.png" -Esc
+.\tools\flicker.ps1 -ProcId $tray.Id
+```
+
+`drive.ps1` opens the panel, clicks the controls you list and saves a screenshot, which includes whatever is behind the panel. `flicker.ps1` needs the dark theme and fails if a button flashes bright while the panel changes. Keep the mouse still while they run.
+
+### Update an installed copy
+
 To update, exit the running tray first, then replace your installed copy of `basalt-tray.exe` with the verified build. The single-instance mutex is local to the Windows session.
 
 After restarting the tray, right-click the icon, switch views and watch the chart update. Open the model selector to check the aliases, then dismiss the list and panel. Reopen the panel to check that the view was remembered. Left-click once and confirm the browser opens the local Web UI. Icon registration alone cannot verify click delivery.
