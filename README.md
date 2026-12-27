@@ -1,6 +1,15 @@
 # Basalt Tray
 
-Basalt Tray is a native Windows x64 app for managing a local Basalt-Ada server from the notification area. It targets Basalt-Ada 0.11.0-ada.3. Blood owns the menu, state, config, JSON, HTTP and command handling. `win32.c` binds the Windows SDK structures, notification callback, worker queue and process APIs. The executable uses the Windows GUI subsystem and the Visual C++ runtime.
+Basalt Tray is an independent Windows x64 companion for [Basalt](https://github.com/jesdga95/basalt) users. Monitor inference, switch models and manage a local server from the notification area. The tray connects to a separate installation and includes no inference engine or model weights.
+
+## Compatibility and credits
+
+- [Basalt](https://github.com/jesdga95/basalt) by Jesús Gulfo and contributors is the upstream inference engine. Its console inspired the tray's ember palette, monospaced readings and hexagonal memory meters.
+- [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) by KurrynDev13 and contributors adapts Basalt for NVIDIA Ada Lovelace GPUs. The tray has been tested with [Basalt-Ada v0.11.0-ada.3](https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.11.0-ada.3) on Windows x64.
+- Upstream [Basalt v0.11.0](https://github.com/jesdga95/basalt/tree/v0.11.0) has corresponding [HTTP routes](https://github.com/jesdga95/basalt/blob/v0.11.0/serve/handler.py) and [configuration options](https://github.com/jesdga95/basalt/blob/v0.11.0/docs/configuration/index.md). Runtime compatibility, including Windows process detection and shutdown, remains unverified. The tray expects the local API and Web UI on the same port without authentication.
+- [Blood](https://github.com/anomalyco/blood) by Anomaly handles server communication and commands. The panel and three-column icon are drawn locally with Win32.
+
+This community project is independent of both engine teams. Their names identify the software the tray targets. Neither project's logo is bundled.
 
 ## Setup
 
@@ -17,13 +26,14 @@ The tray reads `server.port` from `basalt_config.json` for each poll, command an
 
 ## Usage
 
-Starting the tray only polls the server. Click the icon to open the Web UI (by default, http://127.0.0.1:8080/) or right-click for commands. Gray means stopped or unreachable, amber means idle, and green means a model is loaded. The tooltip distinguishes a failed response from a stopped listener.
+Starting the tray only polls the server. Click the icon to open the Web UI (by default, http://127.0.0.1:8080/) or right-click to open the live panel. Gray means stopped or unreachable, orange means idle, and green means a model is loaded. The tooltip distinguishes a failed response from a stopped listener.
 
 - Every three seconds a worker sends `GET /v1/models` and, best-effort, `GET /metrics`. Only `data[].status.value == "loaded"` marks an alias active. A second worker handles commands without blocking the menu.
-- The menu lists the web UI's headline figures under the status line: VRAM and RAM used over total (summed over the cards), and the decode and prefill rates — the live rate while busy, the newest request's otherwise, a prompt read under 512 new tokens having no rate. The tooltip carries VRAM, RAM and the decode rate. A server that answers `/v1/models` but not `/metrics` keeps its state with the figures hidden.
-- Opening the menu rereads `models[].alias` from `basalt_config.json`. Restart Basalt after editing its config so it knows the new aliases.
+- **Simple** shows decode and prefill rates, plus VRAM and system RAM in GiB. The hexagons show the fraction in use. Rates use live data when available and otherwise the most recent usable request. Prefill needs at least 512 new prompt tokens. A dash means no reading.
+- **Advanced** adds a rolling chart of the last 40 polls, GPU temperature and power, and queued requests. On multi-GPU systems the tray sums VRAM and reported power, and shows the highest utilization and temperature. The tray saves the view in `HKCU\Software\BasaltTray\Advanced`.
+- Use **Load model** to choose an alias from the current config. **More** contains unload, server controls, config, logs and exit options. Tab or the arrow keys move focus, Enter or Space activates a button, and Escape or clicking outside closes the panel.
 - **Start Server (Idle)** runs `bin\basalt.exe serve --config <absolute config path> --lazy` in the installation directory. The server keeps its configured bind address. The tray talks only to loopback. Server output goes to `%USERPROFILE%\.cache\basalt\tray-server.log` alongside Basalt's engine log directories.
-- **Load Model** starts the lazy server if necessary and waits for readiness. Load and unload send `POST /v1/load` and `POST /v1/unload` with `{"model":"<alias>"}`. Unloading leaves the listener running.
+- **Load model** starts the lazy server if necessary and waits for readiness. Load and unload send `POST /v1/load` and `POST /v1/unload` with `{"model":"<alias>"}`. Unloading leaves the listener running.
 - **Stop Server** requires a matching local Python `-m serve.server` listener with this installation's engine and config arguments. It requests unload first, then `POST /pause` with `{"unload":true}` to prevent further work. This release lacks an HTTP shutdown route. After Basalt confirms unload or no loaded model, Windows terminates only the verified listener. A failed pause or stop triggers `POST /wake` with `{}` to resume admission. An unverified listener is left alone.
 - **Exit Tray (Keep Server)** removes only the icon and tray process. It leaves any sign-in entry unchanged.
 
@@ -38,7 +48,7 @@ $env:BLOOD_CC = "$env:LOCALAPPDATA\Programs\LLVM-21.1.8\bin\clang.exe"
 & $blood check
 & $blood lint
 & $blood test --release
-clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\callbacks.c -o "$env:TEMP\tray-callbacks.exe" -luser32 -lshell32 -lgdi32 -liphlpapi
+clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\callbacks.c -o "$env:TEMP\tray-callbacks.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -ldwmapi
 & "$env:TEMP\tray-callbacks.exe"
 & $blood build --release --opt z -o "$env:TEMP\basalt-tray.exe"
 ```
@@ -47,8 +57,14 @@ Blood tests use JSON fixtures. The native test exercises direct and queued Windo
 
 To update, exit the running tray first, then replace your installed copy of `basalt-tray.exe` with the verified build. The single-instance mutex is local to the Windows session.
 
-After restarting the tray, right-click the actual icon, hover over **Load Model** to check the aliases, then click outside to dismiss. Left-click once and confirm the browser opens the local Web UI. Icon registration alone cannot verify click delivery.
+After restarting the tray, right-click the icon, switch views and watch the chart update. Open **Load model** to check the aliases, then dismiss the picker and panel. Reopen the panel to check that the view was remembered. Left-click once and confirm the browser opens the local Web UI. Icon registration alone cannot verify click delivery.
 
 ## Optional sign-in startup
 
 To launch the tray at sign-in, create a string value named `BasaltAdaTray` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Set its data to the full path of the installed `basalt-tray.exe` in double quotes. Remove that value to disable automatic startup.
+
+## License and notices
+
+Basalt Tray is available under the [MIT license](LICENSE). [Basalt](https://github.com/jesdga95/basalt/blob/v0.11.0/LICENSE) and [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada/blob/v0.11.0-ada.3/LICENSE) carry the same [upstream MIT notice](notices/basalt-MIT.txt). Install either engine separately under its own terms.
+
+When distributing the tray executable, include `LICENSE` and the `notices/` directory. It preserves the [Blood license](notices/blood/LICENSE), [Unicode license](notices/blood/UNICODE-LICENSE.txt) and [third-party notices](notices/blood/THIRD-PARTY-NOTICES.md) from the Blood 0.0.25 toolchain. The toolchain's full notice list covers components beyond those used by this tray.
