@@ -81,6 +81,20 @@ int main(void) {
     assert(panel_input(&enter) && panel.open == MORE);
     enter.lParam = 0;
     assert(panel_input(&enter) && !panel.open && tray_next() == COMMAND+8);
+    // A scrolled list that fades while the view grows must not draw past its last item.
+    panel.shown = MODELS;
+    jump(VIEW, 0);
+    tray_clear();
+    for (unsigned i = 0; i < MAX_ITEMS; ++i) tray_item(100+i, 0, L"Model");
+    panel.first = MAX_ITEMS-visible_rows();
+    jump(LIST, 1);
+    jump(VIEW, 1);
+    panel.count = panel.first+1;
+    assert(frame());
+    // The shadow counts as outside the panel.
+    ShowWindow(panel.window, SW_SHOWNA);
+    assert(panel_proc(panel.window, WM_LBUTTONDOWN, 0, MAKELPARAM(200, 300)) == 0 && !panel.closing);
+    assert(panel_proc(panel.window, WM_LBUTTONDOWN, 0, MAKELPARAM(5, 300)) == 0 && panel.closing);
     DestroyWindow(panel.window);
     DestroyWindow(icon.hWnd);
     return 0;

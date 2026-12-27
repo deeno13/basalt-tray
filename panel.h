@@ -431,7 +431,9 @@ static void draw_button(int i);
 
 static void draw_list(void) {
     RECT r = list_bounds();
-    int w = r.right-r.left, h = r.bottom-r.top, shown = visible_rows();
+    int w = r.right-r.left, h = r.bottom-r.top;
+    // The view can grow while a scrolled list fades out, so stop at its last item.
+    int shown = min(visible_rows(), panel.count-panel.first);
     for (int i = 7; i > 0; --i)
         blend(r.left-i, r.top-i+4, w+2*i, h+2*i, 10+i, RGB(0,0,0), panel.light ? .024 : .1);
     surface(r.left, r.top, w, h, 9, colors.raised, colors.edge);
@@ -485,7 +487,7 @@ static void draw_button(int i) {
     COLORREF fg = off ? mix(rest, colors.muted, .6) : colors.ink;
     if (tab) {
         double chosen = i == ADVANCED ? now(VIEW) : 1-now(VIEW);
-        if (focus) surface(1, 1, w-2, h-2, 5, chosen > .5 ? colors.hover : colors.card, colors.ink);
+        if (focus || (flat && hot > 0)) surface(1, 1, w-2, h-2, 5, chosen > .5 ? colors.hover : colors.card, border);
         label(0, 0, w, h-1, 13, chosen > .5 ? STRONG : UI, mix(colors.muted, colors.ink, max(chosen, hot)), DT_CENTER,
               i == SIMPLE ? L"Simple" : L"Advanced");
     } else {
@@ -720,9 +722,14 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     case WM_ACTIVATE:
         if (LOWORD(w) == WA_INACTIVE) close_panel();
         return 0;
-    case WM_LBUTTONDOWN:
-        if (panel.open) open_list(0);
+    case WM_LBUTTONDOWN: {
+        // The shadow around the panel counts as outside.
+        double top = MARGIN+(panel.below ? 0 : FULL-height());
+        RECT inside = { px(MARGIN), px(top), px(MARGIN+WIDTH), px(top+height()) };
+        if (!PtInRect(&inside, (POINT){ GET_X_LPARAM(l), GET_Y_LPARAM(l) })) close_panel();
+        else if (panel.open) open_list(0);
         return 0;
+    }
     case WM_MOUSEWHEEL:
         if (panel.open && panel.count > visible_rows()) {
             panel.first += GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1;
@@ -740,7 +747,7 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             present();
             // The loading bar alone needs fewer frames.
             if (!running && panel.busy && !panel.still) {
-                SetTimer(hwnd, w, 33, NULL);
+                SetTimer(hwnd, w, 50, NULL);
                 return 0;
             }
         }
@@ -759,7 +766,7 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         } else if (i == MODELS || i == MORE) {
             open_list(panel.open == i ? 0 : i);
         } else if (i == WEB_UI) {
-            close_panel();
+            ShowWindow(hwnd, SW_HIDE); // Opening the browser can block, so skip the fade.
             PostMessageW(icon.hWnd, ACTION_MSG, OPEN_WEB, 0);
         } else if (i >= ROW && panel.open && !panel.fresh && panel.first+i-ROW < panel.count) {
             unsigned id = panel.items[panel.first+i-ROW].id;
