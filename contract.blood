@@ -1,0 +1,57 @@
+namespace tray
+
+// Everything the Blood side and the C side must agree on. contract.h explains the names and
+// holds the same values, which contract_tests.blood checks.
+
+priv const QUIT: u32 = 0
+priv const TICK: u32 = 1
+priv const DONE: u32 = 2
+priv const SHOW_MENU: u32 = 3
+priv const OPEN_WEB: u32 = 4
+priv const SHOW_MODELS: u32 = 5
+priv const SHOW_COMMANDS: u32 = 6
+priv const COMMAND: u32 = 1000
+
+// Worker jobs share these numbers. POLL in server.blood is 1.
+priv const START: u32 = 2
+priv const STOP: u32 = 3
+priv const LOAD: u32 = 4
+priv const UNLOAD: u32 = 5
+priv const STOP_EXIT: u32 = 6
+priv const CONFIG: u32 = 8
+priv const LOGS: u32 = 9
+priv const EXIT: u32 = 10
+priv const FIRST_MODEL: u32 = 100
+
+priv const ITEM_DISABLED: u32 = 1
+priv const ITEM_GROUP: u32 = 2
+priv const ITEM_CHECKED: u32 = 8
+
+priv const OFF: u32 = 0
+priv const IDLE: u32 = 1
+priv const LOADED: u32 = 2
+
+/// One snapshot for the panel. Memory is in GiB and a negative number is a missing reading.
+/// C sees an array of doubles, so the order matters.
+@repr(C)
+@derive(std.Json)
+priv struct Readings {
+    vram: f64,
+    vram_cap: f64,
+    ram: f64,
+    ram_cap: f64,
+    decode: f64,
+    prefill: f64,
+    gpu: f64,
+    cpu: f64,
+    temp_c: f64,
+    watts: f64,
+    queue: f64,
+    decode_last: f64, // 1 when decode comes from the last request instead of live work
+    prefill_last: f64,
+    watts_cap: f64,
+    kv: f64,
+    kv_cap: f64,
+    reuse: f64,
+    requests: f64,
+}

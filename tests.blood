@@ -81,26 +81,25 @@ test "advanced readings use peak load and heat, summed power and the live queue"
     let f = poll_figures(body, "M")?
     let back = std.json.decode<Figures>(std.json.encode(f))?
     let values = readings(back)
-    assert values[6] == 85.0
-    assert values[7] == 18.5
-    assert values[8] == 65.0
-    assert values[9] == 44.5
-    assert values[10] == 0.0
-    assert readings(blank_figures(""))[10] == -1.0
+    assert values.gpu == 85.0
+    assert values.cpu == 18.5
+    assert values.temp_c == 65.0
+    assert values.watts == 44.5
+    assert values.queue == 0.0
+    assert readings(blank_figures("")).queue == -1.0
 }
 
 test "advanced readings cover context, cache reuse, requests and the power limit" {
     let body = r#"{"live":{"kv":{"used_tokens":1200,"capacity_tokens":262144}},"hardware":{"gpus":[{"power_limit":220},{"power_limit":180}]},"requests":[],"totals":{"requests":298,"prompt":400,"reused":300}}"#
     let values = readings(poll_figures(body, "M")?)
-    assert values.len() == 18
-    assert values[13] == 400.0
-    assert values[14] == 1200.0
-    assert values[15] == 262144.0
-    assert values[16] == 75.0
-    assert values[17] == 298.0
+    assert values.watts_cap == 400.0
+    assert values.kv == 1200.0
+    assert values.kv_cap == 262144.0
+    assert values.reuse == 75.0
+    assert values.requests == 298.0
     let bare = readings(blank_figures(""))
-    assert bare[14] == -1.0
-    assert bare[16] == -1.0
+    assert bare.kv == -1.0
+    assert bare.reuse == -1.0
 }
 
 test "the model selector names the model being loaded" {
@@ -116,8 +115,8 @@ test "live rates win over the last request" {
     assert f.decode.unwrap_or(0.0) == 12.5
     assert f.prefill.unwrap_or(0.0) == 6000.0
     let values = readings(f)
-    assert values[11] == 0.0
-    assert values[12] == 1.0
+    assert values.decode_last == 0.0
+    assert values.prefill_last == 1.0
     assert f.vram_used.is_none()
 }
 

@@ -11,11 +11,11 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include <windowsx.h>
+#include "contract.h"
 
 enum { ICON_MSG = WM_APP + 1, DONE_MSG, ACTION_MSG };
-enum { SHOW_MENU = 3, OPEN_WEB = 4, SHOW_MODELS = 5, SHOW_COMMANDS = 6, COMMAND = 1000 };
 static NOTIFYICONDATAW icon;
-static HICON icons[3];
+static HICON icons[LOADED+1];
 static UINT taskbar;
 static BOOL installed;
 
@@ -64,10 +64,10 @@ static HICON layers(COLORREF top, COLORREF rest) {
 static void draw_icons(void) {
     BOOL light = setting(THEMES, L"SystemUsesLightTheme") != 0;
     COLORREF rest = light ? RGB(36,40,44) : RGB(233,236,238), gray = light ? RGB(110,120,130) : RGB(150,160,170);
-    for (int i = 0; i < 3; ++i) if (icons[i]) DestroyIcon(icons[i]);
-    icons[0] = layers(gray, gray);
-    icons[1] = layers(light ? RGB(200,72,24) : RGB(255,122,61), rest);
-    icons[2] = layers(light ? RGB(88,111,20) : RGB(163,184,75), rest);
+    for (int i = 0; i <= LOADED; ++i) if (icons[i]) DestroyIcon(icons[i]);
+    icons[OFF] = layers(gray, gray);
+    icons[IDLE] = layers(light ? RGB(200,72,24) : RGB(255,122,61), rest);
+    icons[LOADED] = layers(light ? RGB(88,111,20) : RGB(163,184,75), rest);
 }
 
 static void publish(void) {
@@ -153,7 +153,7 @@ void tray_error(const wchar_t *message) {
 void tray_cleanup(void) {
     if (panel.window) DestroyWindow(panel.window);
     Shell_NotifyIconW(NIM_DELETE, &icon);
-    for (int i = 0; i < 3; ++i) DestroyIcon(icons[i]);
+    for (int i = 0; i <= LOADED; ++i) DestroyIcon(icons[i]);
     DestroyWindow(icon.hWnd);
 }
 
@@ -162,14 +162,14 @@ unsigned tray_next(void) {
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
         if (m.message == WM_TIMER && m.hwnd == icon.hWnd) {
             if (!installed) publish();
-            return 1;
+            return TICK;
         }
-        if (m.message == DONE_MSG) return 2;
+        if (m.message == DONE_MSG) return DONE;
         if (m.message == ACTION_MSG && m.hwnd == icon.hWnd) return (unsigned)m.wParam;
         if (panel.window && IsWindowVisible(panel.window) && panel_input(&m)) continue;
         DispatchMessageW(&m);
     }
-    return 0;
+    return QUIT;
 }
 
 // Each slot has one producer. A modal Windows menu can consume DONE_MSG, so the

@@ -1,8 +1,6 @@
-// Native, modeless flyout. Blood supplies one snapshot on the UI thread, in readings() order.
-enum { VRAM, VRAM_CAP, RAM, RAM_CAP, DECODE, PREFILL, GPU, CPU, TEMP_C, WATTS, QUEUE,
-       DECODE_LAST, PREFILL_LAST, WATTS_CAP, KV, KV_CAP, REUSE, REQUESTS, VALUE_COUNT };
+// Native, modeless flyout. Blood supplies the readings and the lists on the UI thread.
 enum { SIMPLE, ADVANCED, MODELS, WEB_UI, MORE, ROW, ROWS = 12, CONTROL_COUNT = ROW + ROWS };
-enum { ITEM_DISABLED = 1, ITEM_GROUP = 2, ITEM_CHECKED = 8, MAX_ITEMS = 64 };
+enum { MAX_ITEMS = 64 };
 enum { WIDTH = 400, COMPACT = 388, FULL = 668, ROW_HEIGHT = 38, GAP = 9, HISTORY = 41,
        MARGIN = 20 }; // MARGIN is the transparent border that holds the shadow
 enum { UI, STRONG, MONO, GLYPH };
@@ -373,7 +371,7 @@ static void statistics(void) {
 }
 
 static COLORREF target_color(void) {
-    return panel.busy ? colors.warning : panel.color == 2 ? colors.online : panel.color == 1 ? colors.ember : colors.muted;
+    return panel.busy ? colors.warning : panel.color == LOADED ? colors.online : panel.color == IDLE ? colors.ember : colors.muted;
 }
 
 static COLORREF status_color(void) { return mix(panel.tint, target_color(), now(MOOD)); }
@@ -448,13 +446,13 @@ static void draw_list(void) {
 }
 
 static const wchar_t *command_glyph(unsigned id) {
-    switch (id) { // command numbers from server.blood and main.blood
-    case 2: return L"\xE768";
-    case 3: return L"\xE71A";
-    case 6: return L"\xE7E8";
-    case 8: return L"\xE713";
-    case 9: return L"\xE838";
-    case 10: return L"\xE711";
+    switch (id) {
+    case START: return L"\xE768";
+    case STOP: return L"\xE71A";
+    case STOP_EXIT: return L"\xE7E8";
+    case CONFIG: return L"\xE713";
+    case LOGS: return L"\xE838";
+    case EXIT: return L"\xE711";
     }
     return L"";
 }
@@ -494,7 +492,7 @@ static void draw_button(int i) {
         if (!row || hot > 0 || focus) surface(inset, inset, w-2*inset, h-2*inset, i == MODELS ? 8 : 6, fill, border);
     }
     if (i == MODELS) {
-        BOOL prompt = !panel.busy && panel.color != 2;
+        BOOL prompt = !panel.busy && panel.color != LOADED;
         box(16, 20, 8, 8, 4, status_color());
         label(36, 0, prompt ? 190 : 298, h-1, 14, STRONG, colors.ink, DT_LEFT, panel.status);
         if (prompt) label(226, 0, 106, h-1, 13, STRONG, colors.ember, DT_RIGHT, L"Load model");
@@ -508,10 +506,10 @@ static void draw_button(int i) {
         label(x+27, 0, 80, h-1, 14, UI, fg, DT_LEFT, i == WEB_UI ? L"Web UI" : L"More");
     } else if (row) {
         BOOL checked = item->flags & ITEM_CHECKED;
-        if (item->id == 5) { // Unload has no glyph in the Windows 10 icon font.
+        if (item->id == UNLOAD) { // Unload has no glyph in the Windows 10 icon font.
             polygon((Point[]){ {X(19),Y(11)}, {X(25),Y(19)}, {X(13),Y(19)} }, 3, fg);
             box(13, 22, 12, 2, 0, fg);
-        } else if (item->id >= 100) {
+        } else if (item->id >= FIRST_MODEL) {
             hexagon(19, h/2, 6, checked ? colors.online : mix(colors.edge, colors.muted, hot));
             if (checked) stroke((Point[]){ {X(w-28),Y(h/2)}, {X(w-24),Y(h/2+4)}, {X(w-16),Y(h/2-5)} }, 3, 1.75, colors.online);
         } else {
@@ -861,8 +859,7 @@ void tray_panel(void) {
 }
 
 void tray_update(const wchar_t *status, unsigned color, unsigned busy, unsigned sample,
-                 const double *values, size_t count) {
-    if (count != VALUE_COUNT) return;
+                 const double *values) {
     BOOL changed = panel.color != color || panel.busy != (busy != 0) || wcscmp(panel.status, status);
     BOOL showing = panel.window && IsWindowVisible(panel.window);
     COLORREF tint = status_color();

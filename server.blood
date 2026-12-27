@@ -1,12 +1,7 @@
 namespace tray
 
 priv const DEFAULT_PORT: u16 = 8080
-priv const POLL: u32 = 1
-priv const START: u32 = 2
-priv const STOP: u32 = 3
-priv const LOAD: u32 = 4
-priv const UNLOAD: u32 = 5
-priv const STOP_EXIT: u32 = 6
+priv const POLL: u32 = 1 // the other jobs are the panel's commands in contract.blood
 
 // What a job reports besides 0 for success.
 priv const UNREACHABLE: u32 = 1

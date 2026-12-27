@@ -1,0 +1,38 @@
+namespace tray
+
+/// Lists every enum constant in a C header as NAME=value lines, counting up from the last value.
+priv fn constants(header: str) -> str fails { std.Malformed, std.Overflow } {
+    let out = ""
+    let blocks = header.split("enum {")
+    for i in 1..blocks.len() {
+        let next: u64 = 0
+        for part in blocks[i].split("}")[0].split(",") {
+            let sides = part.split("=")
+            if sides.len() > 1 { next = std.num.parse_u64(sides[1].trim())? }
+            out.push("${sides[0].trim()}=$next\n")
+            next += 1
+        }
+    }
+    out
+}
+
+test "contract.h and contract.blood hold the same names and values" {
+    let want = ""
+    for (name, value) in [("QUIT", QUIT), ("TICK", TICK), ("DONE", DONE), ("SHOW_MENU", SHOW_MENU),
+                          ("OPEN_WEB", OPEN_WEB), ("SHOW_MODELS", SHOW_MODELS), ("SHOW_COMMANDS", SHOW_COMMANDS),
+                          ("COMMAND", COMMAND), ("START", START), ("STOP", STOP), ("LOAD", LOAD), ("UNLOAD", UNLOAD),
+                          ("STOP_EXIT", STOP_EXIT), ("CONFIG", CONFIG), ("LOGS", LOGS), ("EXIT", EXIT),
+                          ("FIRST_MODEL", FIRST_MODEL), ("ITEM_DISABLED", ITEM_DISABLED), ("ITEM_GROUP", ITEM_GROUP),
+                          ("ITEM_CHECKED", ITEM_CHECKED), ("OFF", OFF), ("IDLE", IDLE), ("LOADED", LOADED)] {
+        want.push("$name=$value\n")
+    }
+    // The snapshot has no numbers in Blood. Its field order has to match the enum.
+    let fields = std.json.encode(readings(blank_figures(""))).split(",")
+    for i in 0..fields.len() {
+        want.push("${std.text.ascii_upper_str(fields[i].split("\"")[1])}=$i\n")
+    }
+    want.push("VALUE_COUNT=${fields.len()}\n")
+    provide { std.sys.Host } {
+        assert constants(std.sys.Fs.read_text("contract.h")?)? == want
+    }
+}

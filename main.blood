@@ -10,20 +10,11 @@ priv extern service Shell {
     fn append(id: u32, flags: u32, @ptr label: [u16]) = "tray_item";
     fn list(models: u32) = "tray_list";
     fn panel() = "tray_panel";
-    fn update(@ptr label: [u16], color: u32, busy: u32, sample: u32, values: [f64]) = "tray_update";
+    fn update(@ptr label: [u16], color: u32, busy: u32, sample: u32, values: Readings) = "tray_update";
     fn open(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW";
     fn submit(slot: u32, kind: u32, bytes: [u8]) -> i32 = "tray_submit";
     fn take(slot: u32, mut result: u32, mut output: [u8]) -> u32 = "tray_take";
 }
-
-priv const CONFIG: u32 = 8
-priv const LOGS: u32 = 9
-priv const EXIT: u32 = 10
-priv const FIRST_MODEL: u32 = 100
-priv const COMMAND: u32 = 1000
-priv const DISABLED: u32 = 1
-priv const GROUP: u32 = 2
-priv const CHECKED: u32 = 8
 
 priv struct State {
     color: u32 = 0,
@@ -103,7 +94,6 @@ priv fn item(id: u32, flags: u32, text: str) needs { Shell } {
     Shell.append(id, flags, wide(text))
 }
 
-// Memory is in GiB. Negative values indicate a missing reading, including before the first poll.
 priv fn memory(bytes: Option<u64>) -> f64 {
     match bytes {
         .Some(b) => b.to_f64() / GIB,
@@ -118,14 +108,21 @@ priv fn whole(n: Option<u64>) -> f64 {
     }
 }
 
-priv fn readings(f: Figures) -> Vec<f64> {
+priv fn flag(on: bool) -> f64 { if on { 1.0 } else { 0.0 } }
+
+priv fn readings(f: Figures) -> Readings {
     let prompt = whole(f.prompt)
-    let reuse = if prompt > 0.0 && f.reused.is_some() { whole(f.reused) / prompt * 100.0 } else { -1.0 }
-    [memory(f.vram_used), memory(f.vram_total), memory(f.ram_used), memory(f.ram_total),
-     f.decode.unwrap_or(-1.0), f.prefill.unwrap_or(-1.0), f.gpu.unwrap_or(-1.0),
-     f.cpu.unwrap_or(-1.0), f.temperature.unwrap_or(-1.0), f.watts.unwrap_or(-1.0), whole(f.queued),
-     if f.decode_last { 1.0 } else { 0.0 }, if f.prefill_last { 1.0 } else { 0.0 },
-     f.watts_cap.unwrap_or(-1.0), whole(f.context), whole(f.context_cap), reuse, whole(f.requests)]
+    Readings {
+        vram: memory(f.vram_used), vram_cap: memory(f.vram_total),
+        ram: memory(f.ram_used), ram_cap: memory(f.ram_total),
+        decode: f.decode.unwrap_or(-1.0), prefill: f.prefill.unwrap_or(-1.0),
+        gpu: f.gpu.unwrap_or(-1.0), cpu: f.cpu.unwrap_or(-1.0), temp_c: f.temperature.unwrap_or(-1.0),
+        watts: f.watts.unwrap_or(-1.0), watts_cap: f.watts_cap.unwrap_or(-1.0), queue: whole(f.queued),
+        decode_last: flag(f.decode_last), prefill_last: flag(f.prefill_last),
+        kv: whole(f.context), kv_cap: whole(f.context_cap),
+        reuse: if prompt > 0.0 && f.reused.is_some() { whole(f.reused) / prompt * 100.0 } else { -1.0 },
+        requests: whole(f.requests),
+    }
 }
 
 priv fn update_panel(state: State, sample: u32) needs { Shell } {
@@ -139,24 +136,24 @@ priv fn update_panel(state: State, sample: u32) needs { Shell } {
 /// Fills the panel's open list. Only commands that apply to the current state are offered.
 priv fn fill(state: State, choices: Vec<Preset>, models: bool) needs { Shell } {
     Shell.clear()
-    let off: u32 = if state.pending != 0 { DISABLED } else { 0 }
+    let off: u32 = if state.pending != 0 { ITEM_DISABLED } else { 0 }
     if models {
         for i in 0..choices.len() {
             let name = choices[i].alias
-            item(FIRST_MODEL + i.to_u32(), if name == state.name { off + CHECKED } else { off }, name)
+            item(FIRST_MODEL + i.to_u32(), if name == state.name { off + ITEM_CHECKED } else { off }, name)
         }
         if choices.is_empty() {
-            item(0, DISABLED, "No models in the config")
+            item(0, ITEM_DISABLED, "No models in the config")
             item(CONFIG, 0, "Open config")
         }
-        if state.color == 2 { item(UNLOAD, off + GROUP, "Unload model") }
+        if state.color == 2 { item(UNLOAD, off + ITEM_GROUP, "Unload model") }
         Shell.list(1)
         return
     }
     if state.color == 0 { item(START, off, "Start server") } else { item(STOP, off, "Stop server") }
-    item(CONFIG, GROUP, "Open config")
+    item(CONFIG, ITEM_GROUP, "Open config")
     item(LOGS, 0, "Open logs folder")
-    item(EXIT, GROUP, "Exit tray, keep server")
+    item(EXIT, ITEM_GROUP, "Exit tray, keep server")
     if state.label != "Server stopped" { item(STOP_EXIT, off, "Stop server and exit") }
     Shell.list(0)
 }
@@ -217,9 +214,9 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
         update_panel(state, sample)
         sample = 0
         let event = Shell.next()
-        if event == 0 { return }
-        if event == 3 { Shell.panel() }
-        if event == 4 { open(web_url(server_port(config_text()))) }
+        if event == QUIT { return }
+        if event == SHOW_MENU { Shell.panel() }
+        if event == OPEN_WEB { open(web_url(server_port(config_text()))) }
         let code: u32 = 0
         if Shell.take(0, mut code, mut output) == POLL {
             sample = 1
@@ -251,12 +248,12 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
                 Shell.error(wide(message))
             }
         }
-        if event == 1 || done != 0 { let _ = submit(0, POLL, "") }
-        if event == 5 {
+        if event == TICK || done != 0 { let _ = submit(0, POLL, "") }
+        if event == SHOW_MODELS {
             choices = presets()
             fill(state, choices, true)
         }
-        if event == 6 { fill(state, [], false) }
+        if event == SHOW_COMMANDS { fill(state, [], false) }
         if event >= COMMAND && !choose(mut state, event - COMMAND, choices) { return }
     }
 }

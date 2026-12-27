@@ -17,24 +17,24 @@ int main(void) {
     // A timer bounds the wait if the callback is accidentally dropped.
     assert(SetTimer(icon.hWnd, 1, 1000, NULL));
     assert(SendNotifyMessageW(icon.hWnd, ICON_MSG, 1, WM_RBUTTONUP));
-    assert(tray_next() == 3);
+    assert(tray_next() == SHOW_MENU);
     assert(SendNotifyMessageW(icon.hWnd, ICON_MSG, 0, MAKELPARAM(WM_CONTEXTMENU, 1)));
-    assert(tray_next() == 3);
+    assert(tray_next() == SHOW_MENU);
     assert(SendNotifyMessageW(icon.hWnd, ICON_MSG, 0, MAKELPARAM(NIN_SELECT, 1)));
     assert(SendNotifyMessageW(icon.hWnd, ICON_MSG, 1, WM_LBUTTONUP));
     assert(PostMessageW(icon.hWnd, DONE_MSG, 0, 0));
-    assert(tray_next() == 4);
-    assert(tray_next() == 2); // One open for a single gesture.
+    assert(tray_next() == OPEN_WEB);
+    assert(tray_next() == DONE); // One open for a single gesture.
     assert(PostMessageW(icon.hWnd, ICON_MSG, 1, WM_RBUTTONUP));
-    assert(tray_next() == 3);
+    assert(tray_next() == SHOW_MENU);
     // Polling updates the graph once per sample, even while the panel is closed.
     double values[VALUE_COUNT] = {0};
     for (int i = 0; i <= HISTORY; ++i) {
         values[GPU] = i;
         values[CPU] = 100-i;
-        tray_update(L"Idle", 1, 0, 1, values, VALUE_COUNT);
+        tray_update(L"Idle", 1, 0, 1, values);
     }
-    tray_update(L"Loading", 1, 4, 0, values, VALUE_COUNT);
+    tray_update(L"Loading", 1, 4, 0, values);
     assert(panel.samples == HISTORY && panel.history[0][0] == 1);
     assert(panel.history[1][HISTORY-1] == 100-HISTORY && panel.busy);
     // Starting a job from Load model must leave keyboard focus in the panel.
@@ -43,12 +43,12 @@ int main(void) {
     for (int i = 0; i < CONTROL_COUNT; ++i)
         panel.button[i] = CreateWindowExW(0, L"BUTTON", NULL, WS_CHILD | WS_VISIBLE, 0, 0, 1, 1,
                                           panel.window, NULL, wc.hInstance, NULL);
-    tray_update(L"Idle", 1, 0, 0, values, VALUE_COUNT);
+    tray_update(L"Idle", 1, 0, 0, values);
     SetFocus(panel.button[MODELS]);
     assert(GetFocus() == panel.button[MODELS]);
-    tray_update(L"Loading", 1, 4, 0, values, VALUE_COUNT);
+    tray_update(L"Loading", 1, 4, 0, values);
     assert(!IsWindowEnabled(panel.button[MODELS]) && GetFocus() == panel.button[SIMPLE]);
-    tray_update(L"Idle", 1, 0, 0, values, VALUE_COUNT);
+    tray_update(L"Idle", 1, 0, 0, values);
     // Each list asks Blood for its own commands, and a choice reports its number.
     panel.dpi = 96;
     assert(panel_proc(panel.window, WM_COMMAND, MODELS+1, 0) == 0);
