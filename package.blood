@@ -1,0 +1,15 @@
+Package {
+    name: "tray"
+    entry: "tray.main"
+    ffi: Ffi {
+        symbols: [
+            "tray_*", "WinHttp*", "Sleep", "GetTickCount64", "CloseHandle",
+            "CreatePopupMenu", "AppendMenuW", "DestroyMenu", "ShellExecuteW"
+        ]
+        windows: Link {
+            c_sources: ["win32.c"]
+            libs: ["user32", "gdi32", "shell32", "winhttp", "iphlpapi"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

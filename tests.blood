@@ -1,0 +1,98 @@
+namespace tray
+
+test "the engine and config share the selected installation" {
+    provide { std.sys.Env.Test } {
+        assert install_root() == r"C:\Basalt-Ada"
+        std.sys.Env.Test.set("BASALT_TRAY_ROOT", "C:\\Program Files\\Basalt\\")
+        let root = install_root()
+        assert engine_path(root) == r"C:\Program Files\Basalt\bin\basalt.exe"
+        assert config_path(root) == r"C:\Program Files\Basalt\basalt_config.json"
+    }
+}
+
+test "the selected alias comes from the loaded row, not the first preset" {
+    let json = r#"{"data":[{"id":"A","owned_by":"basalt","status":{"value":"unloaded"}},{"id":"B","owned_by":"basalt","status":{"value":"loaded"},"meta":{}}]}"#
+    let name = active(std.json.decode<Models>(json)?)
+    assert name == "B"
+    assert status(0, name).color == 2
+    assert status(0, name).label == "Loaded: B"
+}
+
+test "unloaded and loading rows do not turn the icon green" {
+    let json = r#"{"data":[{"id":"A","owned_by":"basalt","status":{"value":"unloaded"}},{"id":"B","owned_by":"basalt","status":{"value":"loading"}}]}"#
+    let name = active(std.json.decode<Models>(json)?)
+    assert name.is_empty()
+    assert status(0, name).color == 1
+    assert status(1, "").color == 0
+    assert status(1, "").label == "Server stopped"
+}
+
+test "config aliases round trip through the model request body" {
+    let config = std.json.decode<Config>(r#"{"version":1,"models":[{"alias":"A & \"B\"","path":"x"},{"alias":"C"}]}"#)?
+    assert config.models.len() == 2
+    let body = std.json.encode(Target { model: config.models[0].alias.clone() })
+    assert body == r#"{"model":"A & \"B\""}"#
+}
+
+test "pending actions keep their distinct labels" {
+    assert display(State { pending: LOAD }) == "Loading model..."
+    assert display(State { pending: STOP_EXIT }) == "Stopping server..."
+    assert display(State { label: "Idle" }) == "Idle"
+}
+
+test "poll figures fall back to the newest request when idle" {
+    let body = r#"{"live":{"state":"idle","tok_s":null,"prefill_tok_s_mean":null},"hardware":{"gpus":[{"index":0,"mem_used":11552866304,"mem_total":12878610432},{"index":1,"mem_used":100,"mem_total":200}],"ram_used":30564331520,"ram_total":33376534528},"requests":[{"decode_tok_s":9.5,"prompt_tokens":6000,"reused":500,"prompt_ms":1000.0},{"decode_tok_s":null,"prompt_tokens":100,"reused":0,"prompt_ms":0.0}]}"#
+    let f = poll_figures(body, "M")?
+    assert f.ok
+    assert f.name == "M"
+    assert f.vram_used.unwrap_or(0) == 11552866304 + 100
+    assert f.vram_total.unwrap_or(0) == 12878610432 + 200
+    assert f.ram_used.unwrap_or(0) == 30564331520
+    assert f.ram_total.unwrap_or(0) == 33376534528
+    assert f.decode.unwrap_or(0.0) == 9.5
+    assert f.prefill.unwrap_or(0.0) == 5500.0
+}
+
+test "live rates win over the last request" {
+    let body = r#"{"live":{"state":"generating","tok_s":12.5,"prefill_tok_s_mean":0.0},"hardware":{"gpus":[],"ram_used":1,"ram_total":2},"requests":[{"decode_tok_s":99.0,"prompt_tokens":6000,"reused":0,"prompt_ms":1000.0}]}"#
+    let f = poll_figures(body, "M")?
+    assert f.decode.unwrap_or(0.0) == 12.5
+    assert f.prefill.unwrap_or(0.0) == 6000.0
+    assert f.vram_used.is_none()
+}
+
+test "poll figures round trip through the worker buffer" {
+    let body = r#"{"live":{"tok_s":null,"prefill_tok_s_mean":null},"hardware":{"gpus":[{"mem_used":5,"mem_total":10}],"ram_used":1,"ram_total":2},"requests":[]}"#
+    let f = poll_figures(body, "M")?
+    let text = std.json.encode(f)
+    let back = std.json.decode<Figures>(text)?
+    assert back.name == "M"
+    assert back.ok
+    assert back.vram_used.unwrap_or(0) == 5
+    assert back.decode.is_none()
+}
+
+test "figures format for the menu" {
+    assert gib(.Some(1073741824)) == "1.0"
+    assert gib(.None) == "—"
+    assert rate(.Some(12.34)) == "12.3"
+    assert rate(.None) == "—"
+}
+
+test "the tooltip carries the figures" {
+    let f = Figures { name: "M", ok: true, vram_used: .Some(1073741824), vram_total: .Some(2147483648),
+                      ram_used: .Some(1073741824), ram_total: .Some(2147483648),
+                      decode: .Some(12.5), prefill: .None }
+    let s = State { color: 2, label: "Loaded: M", name: "M", pending: 0, figures: .Some(f) }
+    let line = tip(s)
+    assert line.starts_with("Basalt-Ada | Loaded: M")
+    assert line.contains("VRAM 1.0/2.0 GiB")
+    assert line.contains("12.5 tok/s")
+}
+
+test "blank figures hide the section and keep the name" {
+    let b = blank_figures("M")
+    assert !b.ok
+    assert figure_name(.Some(b)) == "M"
+    assert figure_name(.None) == ""
+}

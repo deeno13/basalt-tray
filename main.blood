@@ -1,0 +1,224 @@
+namespace tray
+
+priv extern service Shell {
+    fn init() -> i32 = "tray_init";
+    fn show(state: u32, @ptr tip: [u16]) = "tray_show";
+    fn error(@ptr message: [u16]) = "tray_error";
+    fn cleanup() = "tray_cleanup";
+    fn next() -> u32 = "tray_next";
+    fn menu() -> u64 = "CreatePopupMenu";
+    fn append(menu: u64, flags: u32, id: u64, @ptr label: [u16]) -> i32 = "AppendMenuW";
+    fn destroy(menu: u64) -> i32 = "DestroyMenu";
+    fn popup(menu: u64) -> u32 = "tray_popup";
+    fn open(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW";
+    fn submit(slot: u32, kind: u32, bytes: [u8]) -> i32 = "tray_submit";
+    fn take(slot: u32, mut result: u32, mut output: [u8]) -> u32 = "tray_take";
+}
+
+priv const WEB: u32 = 7
+priv const CONFIG: u32 = 8
+priv const LOGS: u32 = 9
+priv const EXIT: u32 = 10
+priv const FIRST_MODEL: u32 = 100
+priv const URL: str = "http://127.0.0.1:8082/"
+priv const DISABLED: u32 = 1
+priv const CHECKED: u32 = 8
+priv const POPUP: u32 = 16
+priv const SEPARATOR: u32 = 2048
+
+priv struct State {
+    color: u32 = 0,
+    label: str = "Checking server...",
+    name: str = "",
+    pending: u32 = 0,
+    figures: Option<Figures> = .None,
+}
+
+priv fn status(code: u32, name: str) -> State {
+    if code == 1 { return State { label: "Server stopped" } }
+    if code != 0 { return State { label: "Server unavailable" } }
+    if name.is_empty() { return State { color: 1, label: "Idle (no model loaded)" } }
+    State { color: 2, label: "Loaded: $name", name: name.clone() }
+}
+
+/// The name behind the figures, without moving them.
+priv fn figure_name(figures: Option<Figures>) -> str {
+    match figures {
+        .Some(f) => f.name.clone(),
+        .None => "",
+    }
+}
+
+priv fn display(state: State) -> str {
+    match state.pending {
+        LOAD => "Loading model...",
+        UNLOAD => "Unloading model...",
+        START => "Starting server...",
+        STOP => "Stopping server...",
+        STOP_EXIT => "Stopping server...",
+        _ => state.label.clone(),
+    }
+}
+
+priv const GIB: f64 = 1073741824.0
+
+priv fn gib(bytes: Option<u64>) -> str {
+    match bytes {
+        .Some(b) => std.text.fmt_f64_fixed(b.to_f64() / GIB, 1),
+        .None => "—",
+    }
+}
+
+priv fn rate(v: Option<f64>) -> str {
+    match v {
+        .Some(x) => std.text.fmt_f64_fixed(x, 1),
+        .None => "—",
+    }
+}
+
+/// The tooltip: the state line, plus the figures when /metrics answered.
+priv fn tip(state: State) -> str {
+    let base = "Basalt-Ada | ${display(state)}"
+    match state.figures {
+        .Some(f) if f.ok => "$base | VRAM ${gib(f.vram_used)}/${gib(f.vram_total)} GiB | RAM ${gib(f.ram_used)}/${gib(f.ram_total)} GiB | ${rate(f.decode)} tok/s",
+        _ => base,
+    }
+}
+
+priv fn presets() -> Vec<Preset> needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(config_path(install_root())) ?? ""
+    let config = std.json.decode<Config>(text) ?? Config { models: [] }
+    config.models
+}
+
+priv fn item(menu: u64, id: u64, flags: u32, text: str) needs { Shell } {
+    let _ = Shell.append(menu, flags, id, wide(text.replace("&", "&&")))
+}
+
+priv fn menu(state: State, choices: Vec<Preset>) -> u32 needs { Shell } {
+    let root = Shell.menu()
+    defer Shell.destroy(root)
+    let sub = Shell.menu()
+    let busy = state.pending != 0
+    item(root, 0, DISABLED, display(state))
+    match state.figures {
+        .Some(f) if f.ok => {
+            item(root, 0, DISABLED, "VRAM: ${gib(f.vram_used)} / ${gib(f.vram_total)} GiB")
+            item(root, 0, DISABLED, "RAM: ${gib(f.ram_used)} / ${gib(f.ram_total)} GiB")
+            item(root, 0, DISABLED, "Decode: ${rate(f.decode)} tok/s")
+            item(root, 0, DISABLED, "Prefill: ${rate(f.prefill)} tok/s")
+        }
+        _ => {}
+    }
+    item(root, 0, SEPARATOR, "")
+    item(root, WEB.to_u64(), 0, "Open Web UI")
+    for i in 0..choices.len() {
+        let name = choices[i].alias
+        item(sub, FIRST_MODEL.to_u64() + i, if name == state.name { CHECKED } else { 0 }, name)
+    }
+    if choices.is_empty() { item(sub, 0, DISABLED, "No aliases found in config") }
+    item(root, sub, if busy { POPUP | DISABLED } else { POPUP }, "Load Model")
+    item(root, UNLOAD.to_u64(), if busy || state.color != 2 { DISABLED } else { 0 }, "Unload Model")
+    item(root, 0, SEPARATOR, "")
+    item(root, START.to_u64(), if busy || state.color != 0 { DISABLED } else { 0 }, "Start Server (Idle)")
+    item(root, STOP.to_u64(), if busy || state.color == 0 { DISABLED } else { 0 }, "Stop Server")
+    item(root, 0, SEPARATOR, "")
+    item(root, CONFIG.to_u64(), 0, "Open Config")
+    item(root, LOGS.to_u64(), 0, "Open Logs Folder")
+    item(root, 0, SEPARATOR, "")
+    item(root, EXIT.to_u64(), 0, "Exit Tray (Keep Server)")
+    item(root, STOP_EXIT.to_u64(), if busy { DISABLED } else { 0 }, "Stop Server & Exit")
+    Shell.popup(root)
+}
+
+priv fn open(file: str) needs { Shell } {
+    if Shell.open(0, 0, wide(file), 0, 0, 1) <= 32 {
+        Shell.error(wide("Windows could not open $file"))
+    }
+}
+
+priv fn submit(slot: u32, kind: u32, name: str) -> bool needs { Shell } {
+    if Shell.submit(slot, kind, std.bytes.of_str(name)) != 0 { return true }
+    Shell.error(wide("Windows could not start a background task."))
+    false
+}
+
+priv fn choose(mut state: State, cmd: u32, choices: Vec<Preset>) -> bool needs { Shell, std.sys.Env } {
+    if cmd == EXIT { return false }
+    if cmd == WEB { open(URL) }
+    if cmd == CONFIG { open(config_path(install_root())) }
+    if cmd == LOGS {
+        let home = std.os.env("USERPROFILE") ?? ""
+        open("$home\\.cache\\basalt")
+    }
+    if state.pending != 0 { return true }
+    if cmd >= FIRST_MODEL {
+        let i = (cmd - FIRST_MODEL).to_u64()
+        if i < choices.len() && submit(1, LOAD, choices[i].alias) { state.pending = LOAD }
+    } else if cmd == UNLOAD || cmd == START || cmd == STOP || cmd == STOP_EXIT {
+        if cmd == STOP_EXIT && state.label == "Server stopped" { return false }
+        if submit(1, cmd, state.name) { state.pending = cmd }
+    }
+    true
+}
+
+priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
+    if Shell.init() == 0 { return }
+    defer Shell.cleanup()
+    let state = State {}
+    let output = Vec.filled<u8>(65536, 0)
+    let empty: Vec<u8> = []
+    let _ = submit(0, POLL, "")
+    let previous = ""
+    let color: u32 = 0
+    loop {
+        let line = tip(state)
+        if line != previous || color != state.color {
+            Shell.show(state.color, wide(line))
+            previous = line.clone()
+            color = state.color
+        }
+        let event = Shell.next()
+        if event == 0 { return }
+        if event == 4 { open(URL) }
+        let code: u32 = 0
+        if Shell.take(0, mut code, mut output) == POLL {
+            let n: u64 = 0
+            while n < output.len() && output[n] != 0 { n += 1 }
+            let text = std.text.from_utf8_slice(output[0..n]) ?? ""
+            let figures: Option<Figures> = if code == 0 {
+                .Some(std.json.decode<Figures>(text) catch { std.json.Bad {} => blank_figures("") })
+            } else { .None }
+            let name = figure_name(figures)
+            let next = status(code, name)
+            next.pending = state.pending
+            next.figures = figures
+            state = move next
+        }
+        let done = Shell.take(1, mut code, mut empty)
+        if done != 0 {
+            state.pending = 0
+            if code == 0 && done == STOP_EXIT { return }
+            if code != 0 {
+                let message = match code {
+                    10 => "Could not verify this Basalt installation owns port 8082. Nothing was stopped.",
+                    11 => "Could not stop safely. Check for active requests and try again.",
+                    12 => "Basalt may still be paused. Resume it in the Web UI after active requests finish.",
+                    1 => "Could not reach Basalt. Check the server log and port 8082.",
+                    _ => "Basalt did not complete the request. Check the config and logs.",
+                }
+                Shell.error(wide(message))
+            }
+        }
+        if event == 1 || done != 0 { let _ = submit(0, POLL, "") }
+        if event == 3 {
+            let choices = presets()
+            let cmd = menu(state, choices)
+            if !choose(mut state, cmd, choices) { return }
+        }
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, Shell } { run() }
+}

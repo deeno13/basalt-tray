@@ -1,0 +1,10 @@
+build/
+*.exe
+*.obj
+*.o
+*.pdb
+*.bak
+*.log
+.env
+.env.*
+basalt_config.json
