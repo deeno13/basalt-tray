@@ -20,6 +20,9 @@ priv service Server {
     fn kill(h: u64, port: u16) -> bool;
     /// Lets go of a claimed process.
     fn release(h: u64);
+    /// Milliseconds from a fixed point.
+    fn now() -> u64;
+    fn sleep(ms: u32);
 }
 
 priv layer Server.Live: Server needs { Net, std.sys.Env } {
@@ -35,6 +38,8 @@ priv layer Server.Live: Server needs { Net, std.sys.Env } {
     }
     fn kill(h: u64, port: u16) -> bool { Net.stop(h, port) != 0 }
     fn release(h: u64) { let _ = Net.release(h) }
+    fn now() -> u64 { Net.now() }
+    fn sleep(ms: u32) { Net.sleep(ms) }
 }
 
 priv extern service Net {
@@ -52,6 +57,8 @@ priv extern service Net {
     fn listener(port: u16, @ptr engine: [u16], @ptr config: [u16]) -> u64 = "tray_listener";
     fn stop(h: u64, port: u16) -> i32 = "tray_stop";
     fn release(h: u64) -> i32 = "CloseHandle";
+    fn sleep(ms: u32) = "Sleep";
+    fn now() -> u64 = "GetTickCount64";
 }
 
 priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }

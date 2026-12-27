@@ -3,7 +3,8 @@ Package {
     entry: "tray.main"
     ffi: Ffi {
         symbols: [
-            "tray_*", "WinHttp*", "CloseHandle", "ShellExecuteW"
+            "tray_*", "WinHttp*", "Sleep", "GetTickCount64", "CloseHandle",
+            "ShellExecuteW"
         ]
         windows: Link {
             c_sources: ["win32.c"]

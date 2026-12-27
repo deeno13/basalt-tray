@@ -10,9 +10,9 @@ priv const UNVERIFIED: u32 = 10
 priv const NOT_STOPPED: u32 = 11
 priv const STILL_PAUSED: u32 = 12
 
-// Nanoseconds to wait for a new server to answer, and for a paused one to resume.
-priv const START_WAIT: u64 = 90000000000
-priv const WAKE_WAIT: u64 = 30000000000
+// Milliseconds to wait for a new server to answer, and for a paused one to resume.
+priv const START_WAIT: u64 = 90000
+priv const WAKE_WAIT: u64 = 30000
 
 priv fn install_root() -> str needs { std.sys.Env } {
     let root = std.os.env("BASALT_TRAY_ROOT") ?? r"C:\Basalt-Ada"
@@ -197,7 +197,7 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
               requests: count(c, "totals", "requests") }
 }
 
-priv fn ensure_ready(port: u16) needs { Server, std.sys.Clock } fails { Invalid, Offline } {
+priv fn ensure_ready(port: u16) needs { Server } fails { Invalid, Offline } {
     let running = try {
         let _ = models(port)?
         true
@@ -207,16 +207,16 @@ priv fn ensure_ready(port: u16) needs { Server, std.sys.Clock } fails { Invalid,
     }
     if running { return }
     if !Server.launch() { fail Invalid {} }
-    let deadline = std.sys.Clock.now() + START_WAIT
-    while std.sys.Clock.now() < deadline {
-        std.time.sleep(std.time.millis(500))
+    let deadline = Server.now() + START_WAIT
+    while Server.now() < deadline {
+        Server.sleep(500)
         let ready: Option<Models> = try models(port)
         if ready.is_some() { return }
     }
     fail Offline {}
 }
 
-priv fn stop_server(port: u16) -> u32 needs { Server, std.sys.Clock } {
+priv fn stop_server(port: u16) -> u32 needs { Server } {
     // Pin the verified port owner before pausing. A busy engine must stay alive.
     let h = Server.claim(port)
     if h == 0 { return UNVERIFIED }
@@ -237,15 +237,15 @@ priv fn stop_server(port: u16) -> u32 needs { Server, std.sys.Clock } {
     if reply.unload == "unloaded" || reply.unload == "not loaded" {
         if Server.kill(h, port) { return 0 }
     }
-    let deadline = std.sys.Clock.now() + WAKE_WAIT
-    while std.sys.Clock.now() < deadline {
+    let deadline = Server.now() + WAKE_WAIT
+    while Server.now() < deadline {
         if !(Server.request(port, "/wake", "{}") ?? "").is_empty() { return NOT_STOPPED }
-        std.time.sleep(std.time.millis(1000))
+        Server.sleep(1000)
     }
     STILL_PAUSED
 }
 
-priv fn work(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server, std.sys.Clock } fails { Invalid, Offline } {
+priv fn work(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server } fails { Invalid, Offline } {
     if kind == POLL {
         let name = active(models(port)?)
         // The figures are best-effort: a server that answers /v1/models but not /metrics
@@ -275,6 +275,6 @@ priv fn work(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { 
 }
 
 /// Runs one job and folds its failures into the result code the panel explains.
-priv fn finish(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server, std.sys.Clock } {
+priv fn finish(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server } {
     work(port, kind, alias, mut output) catch { Offline {} => UNREACHABLE, Invalid {} => REFUSED }
 }

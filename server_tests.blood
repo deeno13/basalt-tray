@@ -12,6 +12,7 @@ priv struct Fake {
     paused: str = "not loaded", // what /pause reports
     wakes: Option<u64> = .Some(0), // failed /wake requests before one works, or .None for never
     metrics: Option<str> = .None,
+    slept: u64 = 0, // the clock, which only sleeping moves
     log: Vec<str> = [],
 }
 
@@ -43,6 +44,7 @@ priv fn answer(mut fake: Fake, path: str) -> Option<str> {
 priv service FakeControl {
     fn set(move fake: Fake);
     fn log() -> str;
+    fn slept() -> u64;
 }
 
 priv layer Server.Fake: Server, FakeControl {
@@ -70,22 +72,31 @@ priv layer Server.Fake: Server, FakeControl {
     fn release(h: u64) {
         std.sync.Shared.with_mutex(state, { mut f: Fake => f.log.push("release $h") })
     }
+    fn now() -> u64 {
+        std.sync.Shared.with_mutex(state, { mut f: Fake => f.slept })
+    }
+    fn sleep(ms: u32) {
+        std.sync.Shared.with_mutex(state, { mut f: Fake => f.slept += ms.to_u64() })
+    }
     fn set(move fake: Fake) {
         std.sync.Shared.with_mutex(state, { mut f: Fake => f = move fake })
     }
     fn log() -> str {
         std.sync.Shared.with_mutex(state, { mut f: Fake => std.text.join(f.log, ", ") })
     }
+    fn slept() -> u64 {
+        std.sync.Shared.with_mutex(state, { mut f: Fake => f.slept })
+    }
 }
 
 /// Runs one job that reports nothing but its code.
-priv fn job(kind: u32, alias: str) -> u32 needs { Server, std.sys.Clock } {
+priv fn job(kind: u32, alias: str) -> u32 needs { Server } {
     let none: Vec<u8> = []
     finish(8080, kind, alias, mut none)
 }
 
 test "starting a server that already answers launches nothing" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { rows: [row("A", "unloaded")] })
         assert job(START, "") == 0
         assert FakeControl.log() == "/v1/models"
@@ -93,32 +104,32 @@ test "starting a server that already answers launches nothing" {
 }
 
 test "a stopped server is launched and polled until it answers" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { up: false, boot: .Some(2), rows: [row("A", "unloaded")] })
         assert job(START, "") == 0
         assert FakeControl.log() == "/v1/models, launch, /v1/models, /v1/models, /v1/models"
-        assert std.sys.Clock.Test.reading() == 1500000000
+        assert FakeControl.slept() == 1500
     }
 }
 
 test "a server that never answers times out after 90 seconds" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { up: false, boot: .None })
         assert job(START, "") == UNREACHABLE
-        assert std.sys.Clock.Test.reading() == START_WAIT
+        assert FakeControl.slept() == START_WAIT
     }
 }
 
 test "a launch that Windows refuses is reported without waiting" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { up: false, launches: false })
         assert job(START, "") == REFUSED
-        assert std.sys.Clock.Test.reading() == 0
+        assert FakeControl.slept() == 0
     }
 }
 
 test "another program on the port is neither launched over nor sent a model" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { rows: [Model { id: "A", status: Status { value: "loaded" }, owned_by: "other" }] })
         assert job(LOAD, "A") == REFUSED
         assert FakeControl.log() == "/v1/models"
@@ -126,7 +137,7 @@ test "another program on the port is neither launched over nor sent a model" {
 }
 
 test "loading a model starts the server first and names the alias" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { up: false, rows: [row("A", "unloaded")] })
         assert job(LOAD, "A") == 0
         assert FakeControl.log() == r#"/v1/models, launch, /v1/models, /v1/load {"model":"A"}"#
@@ -134,7 +145,7 @@ test "loading a model starts the server first and names the alias" {
 }
 
 test "unloading reports a refusal and an unreachable server differently" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { unloads: false })
         assert job(UNLOAD, "A") == REFUSED
         FakeControl.set(Fake { up: false })
@@ -144,7 +155,7 @@ test "unloading reports a refusal and an unreachable server differently" {
 }
 
 test "stopping sends nothing when the port owner is not this installation" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { owned: false, rows: [row("A", "loaded")] })
         assert job(STOP, "") == UNVERIFIED
         assert FakeControl.log() == "claim"
@@ -152,7 +163,7 @@ test "stopping sends nothing when the port owner is not this installation" {
 }
 
 test "stopping gives up on a claimed server that does not list its models" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { up: false })
         assert job(STOP, "") == UNVERIFIED
         assert FakeControl.log() == "claim, /v1/models, release 7"
@@ -160,7 +171,7 @@ test "stopping gives up on a claimed server that does not list its models" {
 }
 
 test "stopping leaves a loading server alone" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { rows: [row("A", "unloaded"), row("B", "loading")] })
         assert job(STOP, "") == NOT_STOPPED
         assert FakeControl.log() == "claim, /v1/models, release 7"
@@ -168,7 +179,7 @@ test "stopping leaves a loading server alone" {
 }
 
 test "a busy model refuses to unload before admission is paused" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { rows: [row("A", "loaded")], unloads: false })
         assert job(STOP, "") == NOT_STOPPED
         assert FakeControl.log() == r#"claim, /v1/models, /v1/unload {"model":"A"}, release 7"#
@@ -176,7 +187,7 @@ test "a busy model refuses to unload before admission is paused" {
 }
 
 test "stopping unloads, pauses, then ends the claimed process" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { rows: [row("A", "loaded")] })
         assert job(STOP_EXIT, "") == 0
         assert FakeControl.log() == r#"claim, /v1/models, /v1/unload {"model":"A"}, /pause {"unload":true}, kill 7, release 7"#
@@ -184,16 +195,16 @@ test "stopping unloads, pauses, then ends the claimed process" {
 }
 
 test "a server that got busy before the pause is woken, not killed" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { rows: [row("A", "unloaded")], paused: "busy", wakes: .Some(2) })
         assert job(STOP, "") == NOT_STOPPED
         assert FakeControl.log() == r#"claim, /v1/models, /pause {"unload":true}, /wake {}, /wake {}, /wake {}, release 7"#
-        assert std.sys.Clock.Test.reading() == 2000000000
+        assert FakeControl.slept() == 2000
     }
 }
 
 test "a process that survives the kill is woken" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { rows: [row("A", "unloaded")], dies: false })
         assert job(STOP, "") == NOT_STOPPED
         assert FakeControl.log().ends_with("kill 7, /wake {}, release 7")
@@ -201,16 +212,16 @@ test "a process that survives the kill is woken" {
 }
 
 test "a server that stays paused for 30 seconds is reported as paused" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { rows: [row("A", "unloaded")], paused: "busy", wakes: .None })
         assert job(STOP, "") == STILL_PAUSED
-        assert std.sys.Clock.Test.reading() == WAKE_WAIT
+        assert FakeControl.slept() == WAKE_WAIT
         assert FakeControl.log().ends_with("/wake {}, release 7")
     }
 }
 
 /// Polls into a buffer of the given size. Returns the code and the figures, if any.
-priv fn poll(size: u64) -> (u32, Figures) needs { Server, std.sys.Clock } fails { std.json.Bad, std.Malformed } {
+priv fn poll(size: u64) -> (u32, Figures) needs { Server } fails { std.json.Bad, std.Malformed } {
     let out = Vec.filled<u8>(size, 1)
     let code = finish(8080, POLL, "", mut out)
     if code != 0 { return (code, blank_figures("")) }
@@ -220,7 +231,7 @@ priv fn poll(size: u64) -> (u32, Figures) needs { Server, std.sys.Clock } fails 
 }
 
 test "a poll keeps the loaded model when /metrics is missing or malformed" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { rows: [row("A", "unloaded"), row("B", "loaded")] })
         let (code, missing) = poll(4096)?
         assert code == 0
@@ -237,7 +248,7 @@ test "a poll keeps the loaded model when /metrics is missing or malformed" {
 }
 
 test "a poll fails when the server is gone, lists nothing or overflows the buffer" {
-    provide { Server.Fake, std.sys.Clock.Test } {
+    provide { Server.Fake } {
         FakeControl.set(Fake { up: false })
         assert poll(4096)?.0 == UNREACHABLE
         FakeControl.set(Fake {})
