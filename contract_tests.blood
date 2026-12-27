@@ -16,6 +16,11 @@ priv fn constants(header: str) -> str fails { std.Malformed, std.Overflow } {
     out
 }
 
+/// The field names of an encoded struct, in order.
+priv fn fields(json: str) -> Vec<str> {
+    [part.split("\"")[1].clone() for part in json.split(",")]
+}
+
 test "contract.h and contract.blood hold the same names and values" {
     let want = ""
     for (name, value) in [("QUIT", QUIT), ("TICK", TICK), ("DONE", DONE), ("SHOW_MENU", SHOW_MENU),
@@ -27,12 +32,13 @@ test "contract.h and contract.blood hold the same names and values" {
         want.push("$name=$value\n")
     }
     // The snapshot has no numbers in Blood. Its field order has to match the enum.
-    let fields = std.json.encode(readings(blank_figures(""))).split(",")
-    for i in 0..fields.len() {
-        want.push("${std.text.ascii_upper_str(fields[i].split("\"")[1])}=$i\n")
-    }
-    want.push("VALUE_COUNT=${fields.len()}\n")
+    let values = fields(std.json.encode(readings(blank_figures(""))))
+    for i in 0..values.len() { want.push("${std.text.ascii_upper_str(values[i])}=$i\n") }
+    want.push("VALUE_COUNT=${values.len()}\n")
+    let row = std.text.join(fields(std.json.encode(Row { id: 0, flags: 0, label: 0 })), ", ")
     provide { std.sys.Host } {
-        assert constants(std.sys.Fs.read_text("contract.h")?)? == want
+        let header = std.sys.Fs.read_text("contract.h")?
+        assert constants(header)? == want
+        assert header.contains("typedef struct { unsigned $row; } Row;")
     }
 }

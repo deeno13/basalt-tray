@@ -9,7 +9,7 @@ priv struct Fake {
     dies: bool = true,
     rows: Vec<Model> = [],
     unloads: bool = true,
-    paused: str = "not loaded", // what /pause reports
+    pause: Option<str> = .Some(r#"{"unload":"not loaded"}"#), // the /pause reply, or .None for a refusal
     wakes: Option<u64> = .Some(0), // failed /wake requests before one works, or .None for never
     metrics: Option<str> = .None,
     slept: u64 = 0, // the clock, which only sleeping moves
@@ -35,7 +35,7 @@ priv fn answer(mut fake: Fake, path: str) -> Option<str> {
         "/metrics" => fake.metrics.clone(),
         "/v1/load" => .Some("{}"),
         "/v1/unload" => if fake.unloads { .Some("{}") } else { .None },
-        "/pause" => .Some("{\"unload\":\"${fake.paused}\"}"),
+        "/pause" => fake.pause.clone(),
         "/wake" => if spent(mut fake.wakes) { .Some("{}") } else { .None },
         _ => .None,
     }
@@ -116,7 +116,7 @@ test "a server that never answers times out after 90 seconds" {
     provide { Server.Fake } {
         FakeControl.set(Fake { up: false, boot: .None })
         assert job(START, "") == UNREACHABLE
-        assert FakeControl.slept() == START_WAIT
+        assert FakeControl.slept() == 90000
     }
 }
 
@@ -188,7 +188,7 @@ test "a busy model refuses to unload before admission is paused" {
 
 test "stopping unloads, pauses, then ends the claimed process" {
     provide { Server.Fake } {
-        FakeControl.set(Fake { rows: [row("A", "loaded")] })
+        FakeControl.set(Fake { rows: [row("A", "loaded")], pause: .Some(r#"{"unload":"unloaded"}"#) })
         assert job(STOP_EXIT, "") == 0
         assert FakeControl.log() == r#"claim, /v1/models, /v1/unload {"model":"A"}, /pause {"unload":true}, kill 7, release 7"#
     }
@@ -196,10 +196,20 @@ test "stopping unloads, pauses, then ends the claimed process" {
 
 test "a server that got busy before the pause is woken, not killed" {
     provide { Server.Fake } {
-        FakeControl.set(Fake { rows: [row("A", "unloaded")], paused: "busy", wakes: .Some(2) })
+        FakeControl.set(Fake { rows: [row("A", "unloaded")], pause: .Some(r#"{"unload":"busy"}"#), wakes: .Some(2) })
         assert job(STOP, "") == NOT_STOPPED
         assert FakeControl.log() == r#"claim, /v1/models, /pause {"unload":true}, /wake {}, /wake {}, /wake {}, release 7"#
         assert FakeControl.slept() == 2000
+    }
+}
+
+test "a pause that fails or makes no sense never kills the server" {
+    provide { Server.Fake } {
+        for reply in [Option<str>.None, .Some("<html>"), .Some("{}")] {
+            FakeControl.set(Fake { rows: [row("A", "unloaded")], pause: reply.clone() })
+            assert job(STOP, "") == NOT_STOPPED
+            assert FakeControl.log() == r#"claim, /v1/models, /pause {"unload":true}, /wake {}, release 7"#
+        }
     }
 }
 
@@ -213,9 +223,9 @@ test "a process that survives the kill is woken" {
 
 test "a server that stays paused for 30 seconds is reported as paused" {
     provide { Server.Fake } {
-        FakeControl.set(Fake { rows: [row("A", "unloaded")], paused: "busy", wakes: .None })
+        FakeControl.set(Fake { rows: [row("A", "unloaded")], pause: .Some(r#"{"unload":"busy"}"#), wakes: .None })
         assert job(STOP, "") == STILL_PAUSED
-        assert FakeControl.slept() == WAKE_WAIT
+        assert FakeControl.slept() == 30000
         assert FakeControl.log().ends_with("/wake {}, release 7")
     }
 }

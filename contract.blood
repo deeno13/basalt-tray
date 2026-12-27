@@ -33,7 +33,7 @@ priv const LOADED: u32 = 2
 
 /// One list item as C sees it. label is where its text starts in the labels sent with it.
 @repr(C)
-@derive(Copy)
+@derive(Copy, std.Json)
 priv struct Row { id: u32, flags: u32, label: u32 }
 
 /// One snapshot for the panel. Memory is in GiB and a negative number is a missing reading.
