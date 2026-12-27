@@ -1,0 +1,199 @@
+namespace tray
+
+// What the tray knows and decides, without Windows. main.blood carries the decisions out.
+
+priv enum Phase { Checking, Stopped, Unavailable, Idle, Loaded(str) }
+
+priv struct State {
+    phase: Phase = .Checking,
+    pending: u32 = 0, // the command that is running, or 0
+    target: str = "", // the alias that command is about
+    figures: Option<Figures> = .None,
+}
+
+/// What a rule asks main.blood to do.
+priv enum Act { Stay, Quit, OpenConfig, OpenLogs, Run(u32, str), Warn(str) }
+
+/// The server's phase after a poll that ended with this code and loaded alias.
+priv fn phase(code: u32, name: str) -> Phase {
+    if code == UNREACHABLE { return .Stopped }
+    if code != 0 { return .Unavailable }
+    if name.is_empty() { .Idle } else { .Loaded(name.clone()) }
+}
+
+priv fn color(state: State) -> u32 {
+    match state.phase {
+        .Loaded(_) => LOADED,
+        .Idle => IDLE,
+        _ => OFF,
+    }
+}
+
+/// The loaded alias, or nothing.
+priv fn loaded(state: State) -> str {
+    match state.phase {
+        .Loaded(name) => name.clone(),
+        _ => "",
+    }
+}
+
+/// The name behind the figures, without moving them.
+priv fn figure_name(figures: Option<Figures>) -> str {
+    match figures {
+        .Some(f) => f.name.clone(),
+        .None => "",
+    }
+}
+
+priv fn display(state: State) -> str {
+    match state.pending {
+        LOAD => "Loading model...",
+        UNLOAD => "Unloading model...",
+        START => "Starting server...",
+        STOP => "Stopping server...",
+        STOP_EXIT => "Stopping server...",
+        _ => match state.phase {
+            .Checking => "Checking server...",
+            .Stopped => "Server stopped",
+            .Unavailable => "Server unavailable",
+            .Idle => "Idle (no model loaded)",
+            .Loaded(name) => "Loaded: $name",
+        },
+    }
+}
+
+/// The panel's model selector: what is loaded or happening now.
+priv fn headline(state: State) -> str {
+    if state.pending == LOAD { return "Loading ${state.target}" }
+    if state.pending != 0 { return display(state) }
+    match state.phase {
+        .Loaded(name) => name.clone(),
+        .Idle => "No model loaded",
+        _ => display(state),
+    }
+}
+
+priv const GIB: f64 = 1073741824.0
+
+priv fn gib(bytes: Option<u64>) -> str {
+    match bytes {
+        .Some(b) => std.text.fmt_f64_fixed(b.to_f64() / GIB, 1),
+        .None => "—",
+    }
+}
+
+priv fn rate(v: Option<f64>) -> str {
+    match v {
+        .Some(x) => std.text.fmt_f64_fixed(x, 1),
+        .None => "—",
+    }
+}
+
+/// The tooltip: the state line, plus the figures when /metrics answered.
+priv fn tip(state: State) -> str {
+    let base = "Basalt-Ada | ${display(state)}"
+    match state.figures {
+        .Some(f) if f.ok => "$base | VRAM ${gib(f.vram_used)}/${gib(f.vram_total)} GiB | RAM ${gib(f.ram_used)}/${gib(f.ram_total)} GiB | ${rate(f.decode)} tok/s",
+        _ => base,
+    }
+}
+
+priv fn memory(bytes: Option<u64>) -> f64 {
+    match bytes {
+        .Some(b) => b.to_f64() / GIB,
+        _ => -1.0,
+    }
+}
+
+priv fn whole(n: Option<u64>) -> f64 {
+    match n {
+        .Some(v) => v.to_f64(),
+        _ => -1.0,
+    }
+}
+
+priv fn flag(on: bool) -> f64 { if on { 1.0 } else { 0.0 } }
+
+priv fn readings(f: Figures) -> Readings {
+    let prompt = whole(f.prompt)
+    Readings {
+        vram: memory(f.vram_used), vram_cap: memory(f.vram_total),
+        ram: memory(f.ram_used), ram_cap: memory(f.ram_total),
+        decode: f.decode.unwrap_or(-1.0), prefill: f.prefill.unwrap_or(-1.0),
+        gpu: f.gpu.unwrap_or(-1.0), cpu: f.cpu.unwrap_or(-1.0), temp_c: f.temperature.unwrap_or(-1.0),
+        watts: f.watts.unwrap_or(-1.0), watts_cap: f.watts_cap.unwrap_or(-1.0), queue: whole(f.queued),
+        decode_last: flag(f.decode_last), prefill_last: flag(f.prefill_last),
+        kv: whole(f.context), kv_cap: whole(f.context_cap),
+        reuse: if prompt > 0.0 && f.reused.is_some() { whole(f.reused) / prompt * 100.0 } else { -1.0 },
+        requests: whole(f.requests), answered: flag(f.ok),
+    }
+}
+
+priv struct Item { id: u32, flags: u32 = 0, label: str }
+
+/// The model list: every alias in the config, then the way to unload the current one.
+priv fn model_items(state: State, choices: Vec<Preset>) -> Vec<Item> {
+    let off: u32 = if state.pending != 0 { ITEM_DISABLED } else { 0 }
+    let current = loaded(state)
+    let items: Vec<Item> = []
+    for i in 0..choices.len() {
+        let name = choices[i].alias.clone()
+        items.push(Item { id: FIRST_MODEL + i.to_u32(), flags: if name == current { off + ITEM_CHECKED } else { off }, label: name })
+    }
+    if choices.is_empty() {
+        items.push(Item { id: 0, flags: ITEM_DISABLED, label: "No models in the config" })
+        items.push(Item { id: CONFIG, label: "Open config" })
+    }
+    if color(state) == LOADED { items.push(Item { id: UNLOAD, flags: off + ITEM_GROUP, label: "Unload model" }) }
+    items
+}
+
+/// The More list. Only commands that apply to the current state are offered.
+priv fn command_items(state: State) -> Vec<Item> {
+    let off: u32 = if state.pending != 0 { ITEM_DISABLED } else { 0 }
+    let items = [
+        if color(state) == OFF { Item { id: START, flags: off, label: "Start server" } }
+        else { Item { id: STOP, flags: off, label: "Stop server" } },
+        Item { id: CONFIG, flags: ITEM_GROUP, label: "Open config" },
+        Item { id: LOGS, label: "Open logs folder" },
+        Item { id: EXIT, flags: ITEM_GROUP, label: "Exit tray, keep server" },
+    ]
+    if !(state.phase is .Stopped) { items.push(Item { id: STOP_EXIT, flags: off, label: "Stop server and exit" }) }
+    items
+}
+
+/// Takes in the outcome of a poll. text is the figures the worker wrote.
+priv fn polled(mut state: State, code: u32, text: str) {
+    state.figures = if code == 0 {
+        .Some(std.json.decode<Figures>(text) catch { std.json.Bad {} => blank_figures("") })
+    } else { .None }
+    state.phase = phase(code, figure_name(state.figures))
+}
+
+/// Decides what a chosen command does. Only one server command runs at a time.
+priv fn chosen(state: State, cmd: u32, choices: Vec<Preset>) -> Act {
+    if cmd == EXIT { return .Quit }
+    if cmd == CONFIG { return .OpenConfig }
+    if cmd == LOGS { return .OpenLogs }
+    if state.pending != 0 { return .Stay }
+    if cmd >= FIRST_MODEL {
+        let i = (cmd - FIRST_MODEL).to_u64()
+        return if i < choices.len() { .Run(LOAD, choices[i].alias.clone()) } else { .Stay }
+    }
+    if cmd == STOP_EXIT && state.phase is .Stopped { return .Quit }
+    if cmd == UNLOAD || cmd == START || cmd == STOP || cmd == STOP_EXIT { return .Run(cmd, loaded(state)) }
+    .Stay
+}
+
+/// Takes in the outcome of the command that was running.
+priv fn finished(mut state: State, cmd: u32, code: u32) -> Act {
+    state.pending = 0
+    if code == 0 { return if cmd == STOP_EXIT { .Quit } else { .Stay } }
+    .Warn(match code {
+        UNVERIFIED => "Could not verify this Basalt installation owns the configured port. Nothing was stopped.",
+        NOT_STOPPED => "Could not stop safely. Check for active requests and try again.",
+        STILL_PAUSED => "Basalt may still be paused. Resume it in the Web UI after active requests finish.",
+        UNREACHABLE => "Could not reach Basalt. Check the server log and configured port.",
+        _ => "Basalt did not complete the request. Check the config and logs.",
+    })
+}

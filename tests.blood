@@ -29,17 +29,19 @@ test "the selected alias comes from the loaded row, not the first preset" {
     let json = r#"{"data":[{"id":"A","owned_by":"basalt","status":{"value":"unloaded"}},{"id":"B","owned_by":"basalt","status":{"value":"loaded"},"meta":{}}]}"#
     let name = active(std.json.decode<Models>(json)?)
     assert name == "B"
-    assert status(0, name).color == 2
-    assert status(0, name).label == "Loaded: B"
+    let state = State { phase: phase(0, name) }
+    assert color(state) == LOADED
+    assert display(state) == "Loaded: B"
 }
 
 test "unloaded and loading rows do not turn the icon green" {
     let json = r#"{"data":[{"id":"A","owned_by":"basalt","status":{"value":"unloaded"}},{"id":"B","owned_by":"basalt","status":{"value":"loading"}}]}"#
     let name = active(std.json.decode<Models>(json)?)
     assert name.is_empty()
-    assert status(0, name).color == 1
-    assert status(1, "").color == 0
-    assert status(1, "").label == "Server stopped"
+    assert color(State { phase: phase(0, name) }) == IDLE
+    let stopped = State { phase: phase(UNREACHABLE, "") }
+    assert color(stopped) == OFF
+    assert display(stopped) == "Server stopped"
 }
 
 test "config aliases round trip through the model request body" {
@@ -52,7 +54,8 @@ test "config aliases round trip through the model request body" {
 test "pending actions keep their distinct labels" {
     assert display(State { pending: LOAD }) == "Loading model..."
     assert display(State { pending: STOP_EXIT }) == "Stopping server..."
-    assert display(State { label: "Idle" }) == "Idle"
+    assert display(State { phase: .Idle }) == "Idle (no model loaded)"
+    assert display(State {}) == "Checking server..."
 }
 
 test "poll figures fall back to the newest request when idle" {
@@ -105,10 +108,10 @@ test "advanced readings cover context, cache reuse, requests and the power limit
 }
 
 test "the model selector names the model being loaded" {
-    assert headline(State { pending: LOAD, target: "B", color: 2, name: "A" }) == "Loading B"
-    assert headline(State { color: 2, name: "A" }) == "A"
-    assert headline(State { color: 1 }) == "No model loaded"
-    assert headline(State { label: "Server stopped" }) == "Server stopped"
+    assert headline(State { phase: .Loaded("A"), pending: LOAD, target: "B" }) == "Loading B"
+    assert headline(State { phase: .Loaded("A") }) == "A"
+    assert headline(State { phase: .Idle }) == "No model loaded"
+    assert headline(State { phase: .Stopped }) == "Server stopped"
 }
 
 test "live rates win over the last request" {
@@ -144,7 +147,7 @@ test "the tooltip carries the figures" {
     let f = Figures { name: "M", ok: true, vram_used: .Some(1073741824), vram_total: .Some(2147483648),
                       ram_used: .Some(1073741824), ram_total: .Some(2147483648),
                       decode: .Some(12.5), prefill: .None }
-    let s = State { color: 2, label: "Loaded: M", name: "M", pending: 0, figures: .Some(f) }
+    let s = State { phase: .Loaded("M"), figures: .Some(f) }
     let line = tip(s)
     assert line.starts_with("Basalt-Ada | Loaded: M")
     assert line.contains("VRAM 1.0/2.0 GiB")
@@ -165,16 +168,75 @@ priv fn listed(items: Vec<Item>) -> str {
 
 test "the model list checks the loaded alias and offers to unload it" {
     let choices: Vec<Preset> = [Preset { alias: "A" }, Preset { alias: "B" }]
-    let state = State { color: 2, label: "Loaded: B", name: "B" }
+    let state = State { phase: .Loaded("B") }
     assert listed(model_items(state, choices)) == "100 0 A\n101 8 B\n5 2 Unload model"
     state.pending = LOAD
     assert listed(model_items(state, choices)) == "100 1 A\n101 9 B\n5 3 Unload model"
-    assert listed(model_items(State { color: 1 }, [])) == "0 1 No models in the config\n8 0 Open config"
+    assert listed(model_items(State { phase: .Idle }, [])) == "0 1 No models in the config\n8 0 Open config"
 }
 
 test "the More list offers what the server state allows" {
     let rest = "8 2 Open config\n9 0 Open logs folder\n10 2 Exit tray, keep server"
-    assert listed(command_items(status(UNREACHABLE, ""))) == "2 0 Start server\n$rest"
-    assert listed(command_items(status(REFUSED, ""))) == "2 0 Start server\n$rest\n6 0 Stop server and exit"
-    assert listed(command_items(status(0, ""))) == "3 0 Stop server\n$rest\n6 0 Stop server and exit"
+    assert listed(command_items(State { phase: .Stopped })) == "2 0 Start server\n$rest"
+    assert listed(command_items(State { phase: .Unavailable })) == "2 0 Start server\n$rest\n6 0 Stop server and exit"
+    assert listed(command_items(State { phase: .Idle })) == "3 0 Stop server\n$rest\n6 0 Stop server and exit"
+}
+
+/// A decision in words.
+priv fn said(act: Act) -> str {
+    match act {
+        .Stay => "stay",
+        .Quit => "quit",
+        .OpenConfig => "config",
+        .OpenLogs => "logs",
+        .Run(cmd, alias) => "run $cmd $alias",
+        .Warn(message) => message.clone(),
+    }
+}
+
+test "a chosen model is loaded by its alias, and a stale choice does nothing" {
+    let choices: Vec<Preset> = [Preset { alias: "A" }, Preset { alias: "B" }]
+    let state = State { phase: .Loaded("A") }
+    assert said(chosen(state, FIRST_MODEL + 1, choices)) == "run 4 B"
+    assert said(chosen(state, FIRST_MODEL + 2, choices)) == "stay"
+    assert said(chosen(state, UNLOAD, choices)) == "run 5 A"
+}
+
+test "only the config, the logs and leaving work while a command runs" {
+    let choices: Vec<Preset> = [Preset { alias: "A" }]
+    let state = State { phase: .Loaded("A"), pending: LOAD, target: "A" }
+    for cmd in [START, STOP, UNLOAD, STOP_EXIT, FIRST_MODEL] {
+        assert said(chosen(state, cmd, choices)) == "stay"
+    }
+    assert said(chosen(state, CONFIG, choices)) == "config"
+    assert said(chosen(state, LOGS, choices)) == "logs"
+    assert said(chosen(state, EXIT, choices)) == "quit"
+}
+
+test "stop and exit leaves at once when the server is known to be stopped" {
+    assert said(chosen(State { phase: .Stopped }, STOP_EXIT, [])) == "quit"
+    assert said(chosen(State { phase: .Unavailable }, STOP_EXIT, [])) == "run 6 "
+}
+
+test "a finished command quits, stays or explains its failure" {
+    let state = State { phase: .Idle, pending: STOP_EXIT }
+    assert said(finished(mut state, STOP_EXIT, 0)) == "quit"
+    assert state.pending == 0
+    assert said(finished(mut state, STOP, 0)) == "stay"
+    assert said(finished(mut state, STOP_EXIT, UNVERIFIED)).contains("Nothing was stopped")
+    assert said(finished(mut state, STOP, NOT_STOPPED)).contains("active requests")
+    assert said(finished(mut state, STOP, STILL_PAUSED)).contains("still be paused")
+    assert said(finished(mut state, LOAD, UNREACHABLE)).contains("Could not reach")
+    assert said(finished(mut state, LOAD, REFUSED)).contains("did not complete")
+}
+
+test "a poll replaces the phase and figures but not the running command" {
+    let state = State { pending: LOAD, target: "B" }
+    polled(mut state, 0, std.json.encode(blank_figures("A")))
+    assert loaded(state) == "A"
+    assert headline(state) == "Loading B"
+    polled(mut state, 0, "not json")
+    assert state.phase is .Idle
+    polled(mut state, REFUSED, "")
+    assert state.phase is .Unavailable && state.figures.is_none()
 }

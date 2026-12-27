@@ -14,109 +14,9 @@ priv extern service Shell {
     fn take(slot: u32, mut result: u32, mut output: [u8]) -> u32 = "tray_take";
 }
 
-priv struct State {
-    color: u32 = 0,
-    label: str = "Checking server...",
-    name: str = "",
-    pending: u32 = 0,
-    target: str = "",
-    figures: Option<Figures> = .None,
-}
-
-priv fn status(code: u32, name: str) -> State {
-    if code == UNREACHABLE { return State { label: "Server stopped" } }
-    if code != 0 { return State { label: "Server unavailable" } }
-    if name.is_empty() { return State { color: 1, label: "Idle (no model loaded)" } }
-    State { color: 2, label: "Loaded: $name", name: name.clone() }
-}
-
-/// The name behind the figures, without moving them.
-priv fn figure_name(figures: Option<Figures>) -> str {
-    match figures {
-        .Some(f) => f.name.clone(),
-        .None => "",
-    }
-}
-
-priv fn display(state: State) -> str {
-    match state.pending {
-        LOAD => "Loading model...",
-        UNLOAD => "Unloading model...",
-        START => "Starting server...",
-        STOP => "Stopping server...",
-        STOP_EXIT => "Stopping server...",
-        _ => state.label.clone(),
-    }
-}
-
-/// The panel's model selector: what is loaded or happening now.
-priv fn headline(state: State) -> str {
-    if state.pending == LOAD { return "Loading ${state.target}" }
-    if state.pending != 0 { return display(state) }
-    if state.color == 2 { return state.name.clone() }
-    if state.color == 1 { return "No model loaded" }
-    state.label.clone()
-}
-
-priv const GIB: f64 = 1073741824.0
-
-priv fn gib(bytes: Option<u64>) -> str {
-    match bytes {
-        .Some(b) => std.text.fmt_f64_fixed(b.to_f64() / GIB, 1),
-        .None => "—",
-    }
-}
-
-priv fn rate(v: Option<f64>) -> str {
-    match v {
-        .Some(x) => std.text.fmt_f64_fixed(x, 1),
-        .None => "—",
-    }
-}
-
-/// The tooltip: the state line, plus the figures when /metrics answered.
-priv fn tip(state: State) -> str {
-    let base = "Basalt-Ada | ${display(state)}"
-    match state.figures {
-        .Some(f) if f.ok => "$base | VRAM ${gib(f.vram_used)}/${gib(f.vram_total)} GiB | RAM ${gib(f.ram_used)}/${gib(f.ram_total)} GiB | ${rate(f.decode)} tok/s",
-        _ => base,
-    }
-}
-
 priv fn presets() -> Vec<Preset> needs { std.sys.Fs, std.sys.Env } {
     let config = std.json.decode<Config>(config_text()) ?? Config { models: [] }
     config.models
-}
-
-priv fn memory(bytes: Option<u64>) -> f64 {
-    match bytes {
-        .Some(b) => b.to_f64() / GIB,
-        _ => -1.0,
-    }
-}
-
-priv fn whole(n: Option<u64>) -> f64 {
-    match n {
-        .Some(v) => v.to_f64(),
-        _ => -1.0,
-    }
-}
-
-priv fn flag(on: bool) -> f64 { if on { 1.0 } else { 0.0 } }
-
-priv fn readings(f: Figures) -> Readings {
-    let prompt = whole(f.prompt)
-    Readings {
-        vram: memory(f.vram_used), vram_cap: memory(f.vram_total),
-        ram: memory(f.ram_used), ram_cap: memory(f.ram_total),
-        decode: f.decode.unwrap_or(-1.0), prefill: f.prefill.unwrap_or(-1.0),
-        gpu: f.gpu.unwrap_or(-1.0), cpu: f.cpu.unwrap_or(-1.0), temp_c: f.temperature.unwrap_or(-1.0),
-        watts: f.watts.unwrap_or(-1.0), watts_cap: f.watts_cap.unwrap_or(-1.0), queue: whole(f.queued),
-        decode_last: flag(f.decode_last), prefill_last: flag(f.prefill_last),
-        kv: whole(f.context), kv_cap: whole(f.context_cap),
-        reuse: if prompt > 0.0 && f.reused.is_some() { whole(f.reused) / prompt * 100.0 } else { -1.0 },
-        requests: whole(f.requests), answered: flag(f.ok),
-    }
 }
 
 priv fn update_panel(state: State, sample: u32) needs { Shell } {
@@ -124,39 +24,7 @@ priv fn update_panel(state: State, sample: u32) needs { Shell } {
         .Some(f) => readings(f),
         _ => readings(blank_figures("")),
     }
-    Shell.update(wide(headline(state)), state.color, state.pending, sample, values)
-}
-
-priv struct Item { id: u32, flags: u32 = 0, label: str }
-
-/// The model list: every alias in the config, then the way to unload the current one.
-priv fn model_items(state: State, choices: Vec<Preset>) -> Vec<Item> {
-    let off: u32 = if state.pending != 0 { ITEM_DISABLED } else { 0 }
-    let items: Vec<Item> = []
-    for i in 0..choices.len() {
-        let name = choices[i].alias.clone()
-        items.push(Item { id: FIRST_MODEL + i.to_u32(), flags: if name == state.name { off + ITEM_CHECKED } else { off }, label: name })
-    }
-    if choices.is_empty() {
-        items.push(Item { id: 0, flags: ITEM_DISABLED, label: "No models in the config" })
-        items.push(Item { id: CONFIG, label: "Open config" })
-    }
-    if state.color == 2 { items.push(Item { id: UNLOAD, flags: off + ITEM_GROUP, label: "Unload model" }) }
-    items
-}
-
-/// The More list. Only commands that apply to the current state are offered.
-priv fn command_items(state: State) -> Vec<Item> {
-    let off: u32 = if state.pending != 0 { ITEM_DISABLED } else { 0 }
-    let items = [
-        if state.color == 0 { Item { id: START, flags: off, label: "Start server" } }
-        else { Item { id: STOP, flags: off, label: "Stop server" } },
-        Item { id: CONFIG, flags: ITEM_GROUP, label: "Open config" },
-        Item { id: LOGS, label: "Open logs folder" },
-        Item { id: EXIT, flags: ITEM_GROUP, label: "Exit tray, keep server" },
-    ]
-    if state.label != "Server stopped" { items.push(Item { id: STOP_EXIT, flags: off, label: "Stop server and exit" }) }
-    items
+    Shell.update(wide(headline(state)), color(state), state.pending, sample, values)
 }
 
 /// Answers SHOW_MODELS or SHOW_COMMANDS.
@@ -184,23 +52,21 @@ priv fn submit(slot: u32, kind: u32, name: str) -> bool needs { Shell } {
     false
 }
 
-priv fn choose(mut state: State, cmd: u32, choices: Vec<Preset>) -> bool needs { Shell, std.sys.Env } {
-    if cmd == EXIT { return false }
-    if cmd == CONFIG { open(config_path(install_root())) }
-    if cmd == LOGS {
-        let home = std.os.env("USERPROFILE") ?? ""
-        open("$home\\.cache\\basalt")
-    }
-    if state.pending != 0 { return true }
-    if cmd >= FIRST_MODEL {
-        let i = (cmd - FIRST_MODEL).to_u64()
-        if i < choices.len() && submit(1, LOAD, choices[i].alias) {
-            state.pending = LOAD
-            state.target = choices[i].alias.clone()
-        }
-    } else if cmd == UNLOAD || cmd == START || cmd == STOP || cmd == STOP_EXIT {
-        if cmd == STOP_EXIT && state.label == "Server stopped" { return false }
-        if submit(1, cmd, state.name) { state.pending = cmd }
+/// Carries out a decision. False ends the tray.
+priv fn perform(mut state: State, act: Act) -> bool needs { Shell, std.sys.Env } {
+    match act {
+        .Stay => {},
+        .Quit => return false,
+        .OpenConfig => open(config_path(install_root())),
+        .OpenLogs => {
+            let home = std.os.env("USERPROFILE") ?? ""
+            open("$home\\.cache\\basalt")
+        },
+        .Run(cmd, alias) => if submit(1, cmd, alias) {
+            state.pending = cmd
+            state.target = alias.clone()
+        },
+        .Warn(message) => Shell.error(wide(message)),
     }
     true
 }
@@ -214,14 +80,14 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
     let _ = submit(0, POLL, "")
     let sample: u32 = 0
     let previous = ""
-    let color: u32 = 0
+    let shown = OFF
     let choices: Vec<Preset> = []
     loop {
         let line = tip(state)
-        if line != previous || color != state.color {
-            Shell.show(state.color, wide(line))
+        if line != previous || shown != color(state) {
+            shown = color(state)
+            Shell.show(shown, wide(line))
             previous = line.clone()
-            color = state.color
         }
         update_panel(state, sample)
         sample = 0
@@ -234,31 +100,12 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
             sample = 1
             let n: u64 = 0
             while n < output.len() && output[n] != 0 { n += 1 }
-            let text = std.text.from_utf8_slice(output[0..n]) ?? ""
-            let figures: Option<Figures> = if code == 0 {
-                .Some(std.json.decode<Figures>(text) catch { std.json.Bad {} => blank_figures("") })
-            } else { .None }
-            let name = figure_name(figures)
-            let next = status(code, name)
-            next.pending = state.pending
-            next.target = state.target.clone()
-            next.figures = figures
-            state = move next
+            polled(mut state, code, std.text.from_utf8_slice(output[0..n]) ?? "")
         }
         let done = Shell.take(1, mut code, mut empty)
         if done != 0 {
-            state.pending = 0
-            if code == 0 && done == STOP_EXIT { return }
-            if code != 0 {
-                let message = match code {
-                    UNVERIFIED => "Could not verify this Basalt installation owns the configured port. Nothing was stopped.",
-                    NOT_STOPPED => "Could not stop safely. Check for active requests and try again.",
-                    STILL_PAUSED => "Basalt may still be paused. Resume it in the Web UI after active requests finish.",
-                    UNREACHABLE => "Could not reach Basalt. Check the server log and configured port.",
-                    _ => "Basalt did not complete the request. Check the config and logs.",
-                }
-                Shell.error(wide(message))
-            }
+            let next = finished(mut state, done, code)
+            if !perform(mut state, next) { return }
         }
         if event == TICK || done != 0 { let _ = submit(0, POLL, "") }
         if event == SHOW_MODELS {
@@ -266,7 +113,10 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
             send(SHOW_MODELS, model_items(state, choices))
         }
         if event == SHOW_COMMANDS { send(SHOW_COMMANDS, command_items(state)) }
-        if event >= COMMAND && !choose(mut state, event - COMMAND, choices) { return }
+        if event >= COMMAND {
+            let next = chosen(state, event - COMMAND, choices)
+            if !perform(mut state, next) { return }
+        }
     }
 }
 
