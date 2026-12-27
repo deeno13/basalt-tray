@@ -236,7 +236,8 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
         while step is .Some(row) {
             if prefill.is_none() {
                 let ms = row.opt_f64("prompt_ms")?.unwrap_or(0.0)
-                let read = (row.opt_u64("prompt_tokens")?.unwrap_or(0) - row.opt_u64("reused")?.unwrap_or(0)).to_f64()
+                // As floats, because a server that reports more reused than prompt tokens would trap here.
+                let read = row.opt_u64("prompt_tokens")?.unwrap_or(0).to_f64() - row.opt_u64("reused")?.unwrap_or(0).to_f64()
                 if ms > 0.0 && read >= 512.0 { prefill = .Some(read / (ms / 1000.0)) }
             }
             step = reqs.next_elem()?

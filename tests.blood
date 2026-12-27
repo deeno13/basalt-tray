@@ -69,6 +69,13 @@ test "poll figures fall back to the newest request when idle" {
     assert f.decode_last && f.prefill_last
 }
 
+test "a request that reuses more tokens than its prompt has no prefill rate" {
+    let body = r#"{"live":{"tok_s":null,"prefill_tok_s_mean":null},"hardware":{"gpus":[]},"requests":[{"decode_tok_s":9.5,"prompt_tokens":100,"reused":200,"prompt_ms":1000.0}]}"#
+    let f = poll_figures(body, "M")?
+    assert f.prefill.is_none()
+    assert f.decode.unwrap_or(0.0) == 9.5
+}
+
 test "advanced readings use peak load and heat, summed power and the live queue" {
     let body = r#"{"live":{"queued":0,"tok_s":1,"prefill_tok_s_mean":10},"hardware":{"cpu":18.5,"gpus":[{"util":85,"temp":40,"power":32.5},{"util":10,"temp":65,"power":12}]}}"#
     let f = poll_figures(body, "M")?
