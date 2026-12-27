@@ -7,7 +7,7 @@ Basalt Tray is an independent Windows x64 companion for [Basalt](https://github.
 - [Basalt](https://github.com/jesdga95/basalt) by Jesús Gulfo and contributors is the upstream inference engine. Its console inspired the tray's ember palette, monospaced readings and hexagonal memory meters.
 - [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) by KurrynDev13 and contributors adapts Basalt for NVIDIA Ada Lovelace GPUs. The tray has been tested with [Basalt-Ada v0.11.0-ada.3](https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.11.0-ada.3) on Windows x64.
 - Upstream [Basalt v0.11.0](https://github.com/jesdga95/basalt/tree/v0.11.0) has corresponding [HTTP routes](https://github.com/jesdga95/basalt/blob/v0.11.0/serve/handler.py) and [configuration options](https://github.com/jesdga95/basalt/blob/v0.11.0/docs/configuration/index.md). Runtime compatibility, including Windows process detection and shutdown, remains unverified. The tray expects the local API and Web UI on the same port without authentication.
-- [Blood](https://github.com/anomalyco/blood) by Anomaly handles server communication and commands. The panel and three-column icon are drawn locally with Win32.
+- [Blood](https://github.com/anomalyco/blood) by Anomaly handles server communication and commands. The panel and its layered icon are original and drawn locally with Win32.
 
 This community project is independent of both engine teams. Their names identify the software the tray targets. Neither project's logo is bundled.
 
@@ -26,16 +26,16 @@ The tray reads `server.port` from `basalt_config.json` for each poll, command an
 
 ## Usage
 
-Starting the tray only polls the server. Click the icon to open the Web UI (by default, http://127.0.0.1:8080/) or right-click to open the live panel. Gray means stopped or unreachable, orange means idle, and green means a model is loaded. The tooltip distinguishes a failed response from a stopped listener.
+Starting the tray only polls the server. Click the icon to open the Web UI (by default, http://127.0.0.1:8080/) or right-click to open the live panel. The icon's top layer shows the state: gray means stopped or unreachable, orange means idle, and green means a model is loaded. The tooltip distinguishes a failed response from a stopped listener.
 
-- Every three seconds a worker sends `GET /v1/models` and, best-effort, `GET /metrics`. Only `data[].status.value == "loaded"` marks an alias active. A second worker handles commands without blocking the menu.
+- Every three seconds a worker sends `GET /v1/models` and, best-effort, `GET /metrics`. Only `data[].status.value == "loaded"` marks an alias active. A second worker handles commands without blocking the panel.
 - **Simple** shows decode and prefill rates, plus VRAM and system RAM in GiB. The hexagons show the fraction in use. Rates use live data when available and otherwise the most recent usable request, marked **Last**. Prefill needs at least 512 new prompt tokens. A dash means no reading.
-- **Advanced** adds a rolling chart of the last 40 polls, GPU temperature and power, and queued requests. On multi-GPU systems the tray sums VRAM and reported power, and shows the highest utilization and temperature. The tray saves the view in `HKCU\Software\BasaltTray\Advanced`.
-- Use **Load model** to choose an alias from the current config. **More** contains unload, server controls, config, logs and exit options. Tab or the arrow keys move focus, Enter or Space activates a button, and Escape or clicking outside closes the panel.
-- **Start Server (Idle)** runs `bin\basalt.exe serve --config <absolute config path> --lazy` in the installation directory. The server keeps its configured bind address. The tray talks only to loopback. Server output goes to `%USERPROFILE%\.cache\basalt\tray-server.log` alongside Basalt's engine log directories.
-- **Load model** starts the lazy server if necessary and waits for readiness. Load and unload send `POST /v1/load` and `POST /v1/unload` with `{"model":"<alias>"}`. Unloading leaves the listener running.
-- **Stop Server** requires a matching local Python `-m serve.server` listener with this installation's engine and config arguments. It requests unload first, then `POST /pause` with `{"unload":true}` to prevent further work. This release lacks an HTTP shutdown route. After Basalt confirms unload or no loaded model, Windows terminates only the verified listener. A failed pause or stop triggers `POST /wake` with `{}` to resume admission. An unverified listener is left alone.
-- **Exit Tray (Keep Server)** removes only the icon and tray process. It leaves any sign-in entry unchanged.
+- **Advanced** adds charts of the last 40 polls for decode, prefill, GPU and CPU, plus GPU temperature, GPU power against its limit, queued requests, context tokens in use, cache reuse and requests served. Cache reuse is the share of prompt tokens the server reports as reused. On multi-GPU systems the tray sums VRAM, power and power limits, and shows the highest utilization and temperature. The tray saves the view in `HKCU\Software\BasaltTray\Advanced`.
+- Select the model name at the top of the panel to load another alias from the current config or unload the current one. **More** offers the server, config, logs and exit commands that apply to the current state. Tab or the arrow keys move focus, and Enter or Space activates a button. Escape closes an open list, then the panel. Clicking outside also closes the panel.
+- **Start server** runs `bin\basalt.exe serve --config <absolute config path> --lazy` in the installation directory. The server keeps its configured bind address. The tray talks only to loopback. Server output goes to `%USERPROFILE%\.cache\basalt\tray-server.log` alongside Basalt's engine log directories.
+- Loading a model starts the lazy server if necessary and waits for readiness. Load and unload send `POST /v1/load` and `POST /v1/unload` with `{"model":"<alias>"}`. Unloading leaves the listener running.
+- **Stop server** requires a matching local Python `-m serve.server` listener with this installation's engine and config arguments. It requests unload first, then `POST /pause` with `{"unload":true}` to prevent further work. This release lacks an HTTP shutdown route. After Basalt confirms unload or no loaded model, Windows terminates only the verified listener. A failed pause or stop triggers `POST /wake` with `{}` to resume admission. An unverified listener is left alone.
+- **Exit tray, keep server** removes only the icon and tray process. It leaves any sign-in entry unchanged.
 
 ## Build and verify
 
@@ -53,11 +53,11 @@ clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\callbacks.c -o "$env:TEMP\tra
 & $blood build --release --opt z -o "$env:TEMP\basalt-tray.exe"
 ```
 
-Blood tests use JSON fixtures. The native test exercises direct and queued Windows callbacks on a hidden test window. Neither test sends server commands.
+Blood tests use JSON fixtures. The native test exercises direct and queued Windows callbacks on a hidden test window. The native test also covers the panel lists. Neither test sends server commands.
 
 To update, exit the running tray first, then replace your installed copy of `basalt-tray.exe` with the verified build. The single-instance mutex is local to the Windows session.
 
-After restarting the tray, right-click the icon, switch views and watch the chart update. Open **Load model** to check the aliases, then dismiss the picker and panel. Reopen the panel to check that the view was remembered. Left-click once and confirm the browser opens the local Web UI. Icon registration alone cannot verify click delivery.
+After restarting the tray, right-click the icon, switch views and watch the chart update. Open the model selector to check the aliases, then dismiss the list and panel. Reopen the panel to check that the view was remembered. Left-click once and confirm the browser opens the local Web UI. Icon registration alone cannot verify click delivery.
 
 ## Optional sign-in startup
 

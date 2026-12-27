@@ -14,47 +14,61 @@
 #include <windowsx.h>
 
 enum { ICON_MSG = WM_APP + 1, DONE_MSG, ACTION_MSG };
-enum { SHOW_MENU = 3, OPEN_WEB = 4, SHOW_MODELS = 5, SHOW_COMMANDS = 6 };
+enum { SHOW_MENU = 3, OPEN_WEB = 4, SHOW_MODELS = 5, SHOW_COMMANDS = 6, COMMAND = 1000 };
 static NOTIFYICONDATAW icon;
 static HICON icons[3];
 static UINT taskbar;
 static BOOL installed;
 
-// Fluent-style monoline status light: three round-capped basalt columns,
-// antialiased with 3x3 supersampling, premultiplied BGRA.
-static float seg_dist(float px, float py, float x, float y0, float y1) {
-    float dy = py < y0 ? y0 - py : (py > y1 ? py - y1 : 0.0f);
-    float dx = px - x;
-    return sqrtf(dx * dx + dy * dy);
+#define THEMES L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+static DWORD setting(const wchar_t *path, const wchar_t *name) {
+    DWORD v = 0, size = sizeof v;
+    return RegGetValueW(HKEY_CURRENT_USER, path, name, RRF_RT_REG_DWORD, NULL, &v, &size) ? 0 : v;
 }
 
-static HICON light(DWORD color) {
-    BITMAPINFO bi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = 32,
-        .biHeight = -32, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
+static float segment(float x, float y, float ax, float ay, float bx, float by) {
+    float dx = bx-ax, dy = by-ay, t = ((x-ax)*dx + (y-ay)*dy) / (dx*dx + dy*dy);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return hypotf(x-ax-t*dx, y-ay-t*dy);
+}
+
+// Three stacked layers on a 16-unit grid. The top layer carries the status color and the
+// other two follow the taskbar. Drawn at the exact icon size with 8x8 supersampling.
+static HICON layers(COLORREF top, COLORREF rest) {
+    int size = GetSystemMetrics(SM_CXSMICON);
+    BITMAPINFO bi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = size,
+        .biHeight = -size, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
     DWORD *pixels;
     HBITMAP image = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
     if (!image) return NULL;
-    const float hw = 1.5f; // half stroke width: 1.5px monoline at 16px
-    const float cols[3][3] = { { 9.0f, 12.0f, 24.0f }, { 16.0f, 6.0f, 24.0f }, { 23.0f, 15.0f, 24.0f } };
-    float r = ((color >> 16) & 0xff) / 255.0f, g = ((color >> 8) & 0xff) / 255.0f,
-          b = (color & 0xff) / 255.0f;
-    for (int i = 0; i < 1024; ++i) {
-        float px = i % 32, py = i / 32, cov = 0.0f;
-        for (int sy = -1; sy <= 1; ++sy)
-            for (int sx = -1; sx <= 1; ++sx) {
-                float x = px + 0.5f + sx / 3.0f, y = py + 0.5f + sy / 3.0f;
-                for (int c = 0; c < 3; ++c)
-                    if (seg_dist(x, y, cols[c][0], cols[c][1], cols[c][2]) <= hw) { cov += 1.0f / 9.0f; break; }
-            }
-        DWORD a = (DWORD)(cov * 255.0f + 0.5f);
-        pixels[i] = (a << 24) | ((DWORD)(r * a) << 16) | ((DWORD)(g * a) << 8) | (DWORD)(b * a);
+    for (int i = 0; i < size*size; ++i) {
+        unsigned r = 0, g = 0, b = 0, hits = 0;
+        for (int s = 0; s < 64; ++s) {
+            float x = (i%size + (s%8 + .5f)/8)*16/size, y = (i/size + (s/8 + .5f)/8)*16/size;
+            float side = x < 8 ? 1.5f : 14.5f;
+            COLORREF color;
+            if (fabsf(x-8)/7.5f + fabsf(y-4.5f)/3.5f <= 1) color = top;
+            else if (segment(x, y, side, 8.1f, 8, 11) <= .95f || segment(x, y, side, 11.6f, 8, 14.5f) <= .95f) color = rest;
+            else continue;
+            r += GetRValue(color); g += GetGValue(color); b += GetBValue(color); ++hits;
+        }
+        pixels[i] = (hits*255/64) << 24 | (r/64) << 16 | (g/64) << 8 | b/64; // premultiplied
     }
-    BYTE mask[128] = {0};
-    ICONINFO info = { TRUE, 0, 0, CreateBitmap(32, 32, 1, 1, mask), image };
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, NULL);
+    ICONINFO info = { TRUE, 0, 0, mask, image };
     HICON result = CreateIconIndirect(&info);
-    DeleteObject(info.hbmMask);
+    DeleteObject(mask);
     DeleteObject(image);
     return result;
+}
+
+static void draw_icons(void) {
+    BOOL light = setting(THEMES, L"SystemUsesLightTheme") != 0;
+    COLORREF rest = light ? RGB(36,40,44) : RGB(233,236,238), gray = light ? RGB(110,120,130) : RGB(150,160,170);
+    for (int i = 0; i < 3; ++i) if (icons[i]) DestroyIcon(icons[i]);
+    icons[0] = layers(gray, gray);
+    icons[1] = layers(light ? RGB(200,72,24) : RGB(255,122,61), rest);
+    icons[2] = layers(light ? RGB(88,111,20) : RGB(163,184,75), rest);
 }
 
 static void publish(void) {
@@ -97,6 +111,12 @@ static LRESULT CALLBACK window_proc(HWND window, UINT msg, WPARAM w, LPARAM l) {
         publish();
         return 0;
     }
+    if (msg == WM_SETTINGCHANGE && l && !wcscmp((const wchar_t *)l, L"ImmersiveColorSet")) {
+        draw_icons();
+        icon.hIcon = icons[panel.color];
+        if (installed) publish();
+        return 0;
+    }
     if (msg == WM_DESTROY) PostQuitMessage(0);
     return DefWindowProcW(window, msg, w, l);
 }
@@ -113,9 +133,7 @@ int tray_init(void) {
                                 0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL);
     if (!icon.hWnd || !SetTimer(icon.hWnd, 1, 3000, NULL)) return 0;
     taskbar = RegisterWindowMessageW(L"TaskbarCreated");
-    icons[0] = light(0xffa3adb9);
-    icons[1] = light(0xffff7a3d);
-    icons[2] = light(0xffa3b84b);
+    draw_icons();
     icon.uID = 1;
     icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     icon.uCallbackMessage = ICON_MSG;

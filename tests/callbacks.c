@@ -37,21 +37,43 @@ int main(void) {
     tray_update(L"Loading", 1, 4, 0, values, VALUE_COUNT);
     assert(panel.samples == HISTORY && panel.history[0][0] == 1);
     assert(panel.history[1][HISTORY-1] == 100-HISTORY && panel.busy);
-    // The two menus use different command tables. Neither opens the Web UI.
-    assert(panel_proc(icon.hWnd, WM_COMMAND, MODELS+1, 0) == 0);
-    assert(tray_next() == SHOW_MODELS);
-    assert(panel_proc(icon.hWnd, WM_COMMAND, MORE+1, 0) == 0);
-    assert(tray_next() == SHOW_COMMANDS);
     // Starting a job from Load model must leave keyboard focus in the panel.
     panel.window = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, NULL, WS_POPUP | WS_VISIBLE,
                                    -32000, -32000, 1, 1, NULL, NULL, wc.hInstance, NULL);
-    for (int i = 0; i < BUTTON_COUNT; ++i)
+    for (int i = 0; i < CONTROL_COUNT; ++i)
         panel.button[i] = CreateWindowExW(0, L"BUTTON", NULL, WS_CHILD | WS_VISIBLE, 0, 0, 1, 1,
                                           panel.window, NULL, wc.hInstance, NULL);
+    tray_update(L"Idle", 1, 0, 0, values, VALUE_COUNT);
     SetFocus(panel.button[MODELS]);
     assert(GetFocus() == panel.button[MODELS]);
     tray_update(L"Loading", 1, 4, 0, values, VALUE_COUNT);
     assert(!IsWindowEnabled(panel.button[MODELS]) && GetFocus() == panel.button[SIMPLE]);
+    tray_update(L"Idle", 1, 0, 0, values, VALUE_COUNT);
+    // Each list asks Blood for its own commands, and a choice reports its number.
+    panel.dpi = 96;
+    assert(panel_proc(panel.window, WM_COMMAND, MODELS+1, 0) == 0);
+    assert(panel.open == MODELS && tray_next() == SHOW_MODELS);
+    tray_clear();
+    for (unsigned i = 0; i < 20; ++i) tray_item(100+i, i == 9 ? ITEM_CHECKED : 0, L"Model");
+    tray_list(1);
+    int shown = visible_rows();
+    assert(shown < 20 && panel.first+shown == 10 && GetFocus() == panel.button[ROW+shown-1]);
+    move_focus(1); // Scrolls one row and stays on the last visible button.
+    assert(panel.first+shown == 11 && GetFocus() == panel.button[ROW+shown-1]);
+    assert(panel_proc(panel.window, WM_COMMAND, ROW+shown, 0) == 0);
+    assert(!panel.open && GetFocus() == panel.button[MODELS]);
+    assert(tray_next() == COMMAND+110);
+    // A late answer must not reopen a closed list. Disabled rows are skipped.
+    tray_item(3, 0, L"Late");
+    tray_list(0);
+    assert(!panel.open && !panel.count);
+    assert(panel_proc(panel.window, WM_COMMAND, MORE+1, 0) == 0);
+    assert(tray_next() == SHOW_COMMANDS);
+    tray_clear();
+    tray_item(3, ITEM_DISABLED, L"Stop server");
+    tray_item(8, ITEM_GROUP, L"Open config");
+    tray_list(0);
+    assert(GetFocus() == panel.button[ROW+1]);
     DestroyWindow(panel.window);
     DestroyWindow(icon.hWnd);
     return 0;

@@ -70,6 +70,12 @@ priv struct Figures {
     queued: Option<u64> = .None,
     decode_last: bool = false,
     prefill_last: bool = false,
+    watts_cap: Option<f64> = .None,
+    context: Option<u64> = .None,
+    context_cap: Option<u64> = .None,
+    prompt: Option<u64> = .None,
+    reused: Option<u64> = .None,
+    requests: Option<u64> = .None,
 }
 
 priv fn active(models: Models) -> str {
@@ -160,6 +166,12 @@ priv fn blank_figures(name: str) -> Figures {
               ram_used: .None, ram_total: .None, decode: .None, prefill: .None }
 }
 
+/// An optional whole number one level down. Older servers may lack the group.
+priv fn count(from: std.json.Cursor, group: str, key: str) -> Option<u64> {
+    let inner = from.field(group) ?? return .None
+    inner.opt_u64(key) ?? .None
+}
+
 /// The menu's figures from /metrics, read the way the web UI headlines them: the live
 /// decode and prefill rates while busy, the newest request's otherwise (a prompt read of
 /// at least 512 new tokens has a rate worth showing). A missing figure stays None.
@@ -173,6 +185,7 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
     let gpu: Option<f64> = .None
     let temperature: Option<f64> = .None
     let watts: Option<f64> = .None
+    let watts_cap: Option<f64> = .None
     let gpus = hw.field("gpus")?
     let step = gpus.next_elem()?
     while step is .Some(g) {
@@ -187,6 +200,9 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
         }
         if (g.opt_f64("power") ?? .None) is .Some(v) {
             watts = .Some(watts.unwrap_or(0.0) + v)
+        }
+        if (g.opt_f64("power_limit") ?? .None) is .Some(v) {
+            watts_cap = .Some(watts_cap.unwrap_or(0.0) + v)
         }
         cards += 1
         step = gpus.next_elem()?
@@ -232,7 +248,10 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
               ram_used: hw.opt_u64("ram_used")?, ram_total: hw.opt_u64("ram_total")?,
               decode: decode, prefill: prefill, gpu: gpu, temperature: temperature, watts: watts,
               cpu: hw.opt_f64("cpu") ?? .None, queued: live.opt_u64("queued") ?? .None,
-              decode_last: decode_last, prefill_last: prefill_last }
+              decode_last: decode_last, prefill_last: prefill_last, watts_cap: watts_cap,
+              context: count(live, "kv", "used_tokens"), context_cap: count(live, "kv", "capacity_tokens"),
+              prompt: count(c, "totals", "prompt"), reused: count(c, "totals", "reused"),
+              requests: count(c, "totals", "requests") }
 }
 
 priv fn ensure_ready(port: u16) needs { Net, std.sys.Env } fails { Invalid, Offline } {

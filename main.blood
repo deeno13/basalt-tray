@@ -6,12 +6,11 @@ priv extern service Shell {
     fn error(@ptr message: [u16]) = "tray_error";
     fn cleanup() = "tray_cleanup";
     fn next() -> u32 = "tray_next";
-    fn menu() -> u64 = "CreatePopupMenu";
-    fn append(menu: u64, flags: u32, id: u64, @ptr label: [u16]) -> i32 = "AppendMenuW";
-    fn destroy(menu: u64) -> i32 = "DestroyMenu";
+    fn clear() = "tray_clear";
+    fn append(id: u32, flags: u32, @ptr label: [u16]) = "tray_item";
+    fn list(models: u32) = "tray_list";
     fn panel() = "tray_panel";
     fn update(@ptr label: [u16], color: u32, busy: u32, sample: u32, values: [f64]) = "tray_update";
-    fn popup(menu: u64, models: u32) -> u32 = "tray_popup";
     fn open(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW";
     fn submit(slot: u32, kind: u32, bytes: [u8]) -> i32 = "tray_submit";
     fn take(slot: u32, mut result: u32, mut output: [u8]) -> u32 = "tray_take";
@@ -21,15 +20,17 @@ priv const CONFIG: u32 = 8
 priv const LOGS: u32 = 9
 priv const EXIT: u32 = 10
 priv const FIRST_MODEL: u32 = 100
+priv const COMMAND: u32 = 1000
 priv const DISABLED: u32 = 1
+priv const GROUP: u32 = 2
 priv const CHECKED: u32 = 8
-priv const SEPARATOR: u32 = 2048
 
 priv struct State {
     color: u32 = 0,
     label: str = "Checking server...",
     name: str = "",
     pending: u32 = 0,
+    target: str = "",
     figures: Option<Figures> = .None,
 }
 
@@ -57,6 +58,15 @@ priv fn display(state: State) -> str {
         STOP_EXIT => "Stopping server...",
         _ => state.label.clone(),
     }
+}
+
+/// The panel's model selector: what is loaded or happening now.
+priv fn headline(state: State) -> str {
+    if state.pending == LOAD { return "Loading ${state.target}" }
+    if state.pending != 0 { return display(state) }
+    if state.color == 2 { return state.name.clone() }
+    if state.color == 1 { return "No model loaded" }
+    state.label.clone()
 }
 
 priv const GIB: f64 = 1073741824.0
@@ -89,8 +99,8 @@ priv fn presets() -> Vec<Preset> needs { std.sys.Fs, std.sys.Env } {
     config.models
 }
 
-priv fn item(menu: u64, id: u64, flags: u32, text: str) needs { Shell } {
-    let _ = Shell.append(menu, flags, id, wide(text.replace("&", "&&")))
+priv fn item(id: u32, flags: u32, text: str) needs { Shell } {
+    Shell.append(id, flags, wide(text))
 }
 
 // Memory is in GiB. Negative values indicate a missing reading, including before the first poll.
@@ -101,15 +111,21 @@ priv fn memory(bytes: Option<u64>) -> f64 {
     }
 }
 
-priv fn readings(f: Figures) -> Vec<f64> {
-    let queue = match f.queued {
-        .Some(n) => n.to_f64(),
+priv fn whole(n: Option<u64>) -> f64 {
+    match n {
+        .Some(v) => v.to_f64(),
         _ => -1.0,
     }
+}
+
+priv fn readings(f: Figures) -> Vec<f64> {
+    let prompt = whole(f.prompt)
+    let reuse = if prompt > 0.0 && f.reused.is_some() { whole(f.reused) / prompt * 100.0 } else { -1.0 }
     [memory(f.vram_used), memory(f.vram_total), memory(f.ram_used), memory(f.ram_total),
      f.decode.unwrap_or(-1.0), f.prefill.unwrap_or(-1.0), f.gpu.unwrap_or(-1.0),
-     f.cpu.unwrap_or(-1.0), f.temperature.unwrap_or(-1.0), f.watts.unwrap_or(-1.0), queue,
-     if f.decode_last { 1.0 } else { 0.0 }, if f.prefill_last { 1.0 } else { 0.0 }]
+     f.cpu.unwrap_or(-1.0), f.temperature.unwrap_or(-1.0), f.watts.unwrap_or(-1.0), whole(f.queued),
+     if f.decode_last { 1.0 } else { 0.0 }, if f.prefill_last { 1.0 } else { 0.0 },
+     f.watts_cap.unwrap_or(-1.0), whole(f.context), whole(f.context_cap), reuse, whole(f.requests)]
 }
 
 priv fn update_panel(state: State, sample: u32) needs { Shell } {
@@ -117,33 +133,32 @@ priv fn update_panel(state: State, sample: u32) needs { Shell } {
         .Some(f) => readings(f),
         _ => readings(blank_figures("")),
     }
-    Shell.update(wide(display(state)), state.color, state.pending, sample, values)
+    Shell.update(wide(headline(state)), state.color, state.pending, sample, values)
 }
 
-priv fn menu(state: State, choices: Vec<Preset>, models: bool) -> u32 needs { Shell } {
-    let root = Shell.menu()
-    defer Shell.destroy(root)
-    let busy = state.pending != 0
+/// Fills the panel's open list. Only commands that apply to the current state are offered.
+priv fn fill(state: State, choices: Vec<Preset>, models: bool) needs { Shell } {
+    Shell.clear()
+    let off: u32 = if state.pending != 0 { DISABLED } else { 0 }
     if models {
-        if busy { return 0 }
         for i in 0..choices.len() {
             let name = choices[i].alias
-            item(root, FIRST_MODEL.to_u64() + i, if name == state.name { CHECKED } else { 0 }, name)
+            item(FIRST_MODEL + i.to_u32(), if name == state.name { off + CHECKED } else { off }, name)
         }
-        if choices.is_empty() { item(root, 0, DISABLED, "No aliases found in config") }
-        return Shell.popup(root, 1)
+        if choices.is_empty() {
+            item(0, DISABLED, "No models in the config")
+            item(CONFIG, 0, "Open config")
+        }
+        if state.color == 2 { item(UNLOAD, off + GROUP, "Unload model") }
+        Shell.list(1)
+        return
     }
-    item(root, UNLOAD.to_u64(), if busy || state.color != 2 { DISABLED } else { 0 }, "Unload Model")
-    item(root, 0, SEPARATOR, "")
-    item(root, START.to_u64(), if busy || state.color != 0 { DISABLED } else { 0 }, "Start Server (Idle)")
-    item(root, STOP.to_u64(), if busy || state.color == 0 { DISABLED } else { 0 }, "Stop Server")
-    item(root, 0, SEPARATOR, "")
-    item(root, CONFIG.to_u64(), 0, "Open Config")
-    item(root, LOGS.to_u64(), 0, "Open Logs Folder")
-    item(root, 0, SEPARATOR, "")
-    item(root, EXIT.to_u64(), 0, "Exit Tray (Keep Server)")
-    item(root, STOP_EXIT.to_u64(), if busy { DISABLED } else { 0 }, "Stop Server & Exit")
-    Shell.popup(root, 0)
+    if state.color == 0 { item(START, off, "Start server") } else { item(STOP, off, "Stop server") }
+    item(CONFIG, GROUP, "Open config")
+    item(LOGS, 0, "Open logs folder")
+    item(EXIT, GROUP, "Exit tray, keep server")
+    if state.label != "Server stopped" { item(STOP_EXIT, off, "Stop server and exit") }
+    Shell.list(0)
 }
 
 priv fn web_url(port: u16) -> str { "http://127.0.0.1:$port/" }
@@ -170,7 +185,10 @@ priv fn choose(mut state: State, cmd: u32, choices: Vec<Preset>) -> bool needs {
     if state.pending != 0 { return true }
     if cmd >= FIRST_MODEL {
         let i = (cmd - FIRST_MODEL).to_u64()
-        if i < choices.len() && submit(1, LOAD, choices[i].alias) { state.pending = LOAD }
+        if i < choices.len() && submit(1, LOAD, choices[i].alias) {
+            state.pending = LOAD
+            state.target = choices[i].alias.clone()
+        }
     } else if cmd == UNLOAD || cmd == START || cmd == STOP || cmd == STOP_EXIT {
         if cmd == STOP_EXIT && state.label == "Server stopped" { return false }
         if submit(1, cmd, state.name) { state.pending = cmd }
@@ -188,6 +206,7 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
     let sample: u32 = 0
     let previous = ""
     let color: u32 = 0
+    let choices: Vec<Preset> = []
     loop {
         let line = tip(state)
         if line != previous || color != state.color {
@@ -213,6 +232,7 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
             let name = figure_name(figures)
             let next = status(code, name)
             next.pending = state.pending
+            next.target = state.target.clone()
             next.figures = figures
             state = move next
         }
@@ -232,11 +252,12 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
             }
         }
         if event == 1 || done != 0 { let _ = submit(0, POLL, "") }
-        if event == 5 || event == 6 {
-            let choices: Vec<Preset> = if event == 5 { presets() } else { [] }
-            let cmd = menu(state, choices, event == 5)
-            if !choose(mut state, cmd, choices) { return }
+        if event == 5 {
+            choices = presets()
+            fill(state, choices, true)
         }
+        if event == 6 { fill(state, [], false) }
+        if event >= COMMAND && !choose(mut state, event - COMMAND, choices) { return }
     }
 }
 

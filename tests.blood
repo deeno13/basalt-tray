@@ -82,6 +82,27 @@ test "advanced readings use peak load and heat, summed power and the live queue"
     assert readings(blank_figures(""))[10] == -1.0
 }
 
+test "advanced readings cover context, cache reuse, requests and the power limit" {
+    let body = r#"{"live":{"kv":{"used_tokens":1200,"capacity_tokens":262144}},"hardware":{"gpus":[{"power_limit":220},{"power_limit":180}]},"requests":[],"totals":{"requests":298,"prompt":400,"reused":300}}"#
+    let values = readings(poll_figures(body, "M")?)
+    assert values.len() == 18
+    assert values[13] == 400.0
+    assert values[14] == 1200.0
+    assert values[15] == 262144.0
+    assert values[16] == 75.0
+    assert values[17] == 298.0
+    let bare = readings(blank_figures(""))
+    assert bare[14] == -1.0
+    assert bare[16] == -1.0
+}
+
+test "the model selector names the model being loaded" {
+    assert headline(State { pending: LOAD, target: "B", color: 2, name: "A" }) == "Loading B"
+    assert headline(State { color: 2, name: "A" }) == "A"
+    assert headline(State { color: 1 }) == "No model loaded"
+    assert headline(State { label: "Server stopped" }) == "Server stopped"
+}
+
 test "live rates win over the last request" {
     let body = r#"{"live":{"state":"generating","tok_s":12.5,"prefill_tok_s_mean":0.0},"hardware":{"gpus":[],"ram_used":1,"ram_total":2},"requests":[{"decode_tok_s":99.0,"prompt_tokens":6000,"reused":0,"prompt_ms":1000.0}]}"#
     let f = poll_figures(body, "M")?
