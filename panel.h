@@ -1,5 +1,6 @@
 // Native, modeless flyout. Blood supplies one snapshot on the UI thread, in readings() order.
-enum { VRAM, VRAM_CAP, RAM, RAM_CAP, DECODE, PREFILL, GPU, CPU, TEMP_C, WATTS, QUEUE, VALUE_COUNT };
+enum { VRAM, VRAM_CAP, RAM, RAM_CAP, DECODE, PREFILL, GPU, CPU, TEMP_C, WATTS, QUEUE,
+       DECODE_LAST, PREFILL_LAST, VALUE_COUNT };
 enum { SIMPLE, ADVANCED, MODELS, WEB_UI, MORE, BUTTON_COUNT };
 enum { WIDTH = 400, COMPACT = 372, EXTRA = 164, HISTORY = 40 };
 static const wchar_t *const captions[] = { L"Simple", L"Advanced", L"Load model", L"Web UI", L"More" };
@@ -63,9 +64,10 @@ static void describe_panel(void) {
         L"Prefill tok/s", L"GPU percent", L"CPU percent", L"Temperature C", L"Power W", L"Queued" };
     wchar_t title[1024], field[64];
     swprintf_s(title, ARRAYSIZE(title), L"Basalt Tray, %ls, %ls", captions[panel.advanced ? ADVANCED : SIMPLE], panel.status);
-    for (int i = 0; i < (panel.advanced ? VALUE_COUNT : GPU); i++) {
+    for (int i = 0; i < (panel.advanced ? DECODE_LAST : GPU); i++) {
         if (panel.value[i] < 0) continue;
-        swprintf_s(field, ARRAYSIZE(field), L", %ls %.1f", names[i], panel.value[i]);
+        BOOL last = (i == DECODE || i == PREFILL) && panel.value[DECODE_LAST+i-DECODE] > 0;
+        swprintf_s(field, ARRAYSIZE(field), L", %ls%ls %.1f", last ? L"Last " : L"", names[i], panel.value[i]);
         wcsncat_s(title, ARRAYSIZE(title), field, _TRUNCATE);
     }
     SetWindowTextW(panel.window, title);
@@ -141,8 +143,10 @@ static void memory_meter(HDC dc, int x, int metric, const wchar_t *name, COLORRE
 }
 
 static void speed(HDC dc, int x, const wchar_t *name, int metric) {
-    label(dc, x, 98, 160, 19, 12, 600, colors.muted, DT_LEFT, name);
-    wchar_t value[40] = L"\x2014";
+    wchar_t value[40] = L"\x2014", heading[32];
+    BOOL last = panel.value[metric] >= 0 && panel.value[DECODE_LAST+metric-DECODE] > 0;
+    swprintf_s(heading, ARRAYSIZE(heading), last ? L"LAST %ls" : L"%ls", name);
+    label(dc, x, 98, 160, 19, 12, 600, colors.muted, DT_LEFT, heading);
     if (panel.value[metric] >= 0)
         swprintf_s(value, ARRAYSIZE(value), panel.value[metric] >= 1000 ? L"%.0f" : L"%.1f", panel.value[metric]);
     int size = wcslen(value) > 6 ? 23 : 32;
@@ -198,7 +202,7 @@ static void draw_panel(HDC dc) {
     box(dc, 38, 31, 5, 12, 3, colors.ember);
     label(dc, 53, 14, 145, 35, 20, 700, colors.ink, DT_LEFT, L"Basalt Tray");
     box(dc, 23, 62, 8, 8, 4, panel.busy ? colors.warning :
-        panel.color == 2 ? colors.online : colors.muted);
+        panel.color == 2 ? colors.online : panel.color == 1 ? colors.ember : colors.muted);
     label(dc, 39, 53, 340, 25, 14, 400, colors.muted, DT_LEFT, panel.status);
     box(dc, 0, 85, WIDTH, 1, 0, colors.edge);
     speed(dc, 22, L"DECODE", DECODE);
@@ -409,6 +413,8 @@ void tray_update(const wchar_t *status, unsigned color, unsigned busy, unsigned 
     }
     if (panel.window && IsWindowVisible(panel.window)) {
         describe_panel();
+        // Disabling the focused button would drop keyboard focus.
+        if (panel.busy && GetFocus() == panel.button[MODELS]) SetFocus(panel.button[panel.advanced ? ADVANCED : SIMPLE]);
         EnableWindow(panel.button[MODELS], !panel.busy);
         InvalidateRect(panel.window, NULL, FALSE);
     }

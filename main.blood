@@ -108,7 +108,8 @@ priv fn readings(f: Figures) -> Vec<f64> {
     }
     [memory(f.vram_used), memory(f.vram_total), memory(f.ram_used), memory(f.ram_total),
      f.decode.unwrap_or(-1.0), f.prefill.unwrap_or(-1.0), f.gpu.unwrap_or(-1.0),
-     f.cpu.unwrap_or(-1.0), f.temperature.unwrap_or(-1.0), f.watts.unwrap_or(-1.0), queue]
+     f.cpu.unwrap_or(-1.0), f.temperature.unwrap_or(-1.0), f.watts.unwrap_or(-1.0), queue,
+     if f.decode_last { 1.0 } else { 0.0 }, if f.prefill_last { 1.0 } else { 0.0 }]
 }
 
 priv fn update_panel(state: State, sample: u32) needs { Shell } {

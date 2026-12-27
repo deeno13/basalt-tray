@@ -68,6 +68,8 @@ priv struct Figures {
     temperature: Option<f64> = .None,
     watts: Option<f64> = .None,
     queued: Option<u64> = .None,
+    decode_last: bool = false,
+    prefill_last: bool = false,
 }
 
 priv fn active(models: Models) -> str {
@@ -193,7 +195,8 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
         .Some(v) if v > 0.0 => .Some(v),
         _ => .None,
     }
-    if decode.is_none() {
+    let decode_last = decode.is_none()
+    if decode_last {
         let reqs = c.field("requests")?
         let step = reqs.next_elem()?
         while step is .Some(row) {
@@ -210,7 +213,8 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
         .Some(v) if v > 0.0 => .Some(v),
         _ => .None,
     }
-    if prefill.is_none() {
+    let prefill_last = prefill.is_none()
+    if prefill_last {
         let reqs = c.field("requests")?
         let step = reqs.next_elem()?
         while step is .Some(row) {
@@ -227,7 +231,8 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
               vram_total: if cards > 0 { .Some(total) } else { .None },
               ram_used: hw.opt_u64("ram_used")?, ram_total: hw.opt_u64("ram_total")?,
               decode: decode, prefill: prefill, gpu: gpu, temperature: temperature, watts: watts,
-              cpu: hw.opt_f64("cpu") ?? .None, queued: live.opt_u64("queued") ?? .None }
+              cpu: hw.opt_f64("cpu") ?? .None, queued: live.opt_u64("queued") ?? .None,
+              decode_last: decode_last, prefill_last: prefill_last }
 }
 
 priv fn ensure_ready(port: u16) needs { Net, std.sys.Env } fails { Invalid, Offline } {

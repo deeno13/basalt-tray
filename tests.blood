@@ -66,6 +66,7 @@ test "poll figures fall back to the newest request when idle" {
     assert f.ram_total.unwrap_or(0) == 33376534528
     assert f.decode.unwrap_or(0.0) == 9.5
     assert f.prefill.unwrap_or(0.0) == 5500.0
+    assert f.decode_last && f.prefill_last
 }
 
 test "advanced readings use peak load and heat, summed power and the live queue" {
@@ -86,6 +87,9 @@ test "live rates win over the last request" {
     let f = poll_figures(body, "M")?
     assert f.decode.unwrap_or(0.0) == 12.5
     assert f.prefill.unwrap_or(0.0) == 6000.0
+    let values = readings(f)
+    assert values[11] == 0.0
+    assert values[12] == 1.0
     assert f.vram_used.is_none()
 }
 

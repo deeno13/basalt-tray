@@ -42,6 +42,17 @@ int main(void) {
     assert(tray_next() == SHOW_MODELS);
     assert(panel_proc(icon.hWnd, WM_COMMAND, MORE+1, 0) == 0);
     assert(tray_next() == SHOW_COMMANDS);
+    // Starting a job from Load model must leave keyboard focus in the panel.
+    panel.window = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, NULL, WS_POPUP | WS_VISIBLE,
+                                   -32000, -32000, 1, 1, NULL, NULL, wc.hInstance, NULL);
+    for (int i = 0; i < BUTTON_COUNT; ++i)
+        panel.button[i] = CreateWindowExW(0, L"BUTTON", NULL, WS_CHILD | WS_VISIBLE, 0, 0, 1, 1,
+                                          panel.window, NULL, wc.hInstance, NULL);
+    SetFocus(panel.button[MODELS]);
+    assert(GetFocus() == panel.button[MODELS]);
+    tray_update(L"Loading", 1, 4, 0, values, VALUE_COUNT);
+    assert(!IsWindowEnabled(panel.button[MODELS]) && GetFocus() == panel.button[SIMPLE]);
+    DestroyWindow(panel.window);
     DestroyWindow(icon.hWnd);
     return 0;
 }
