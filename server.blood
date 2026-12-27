@@ -63,6 +63,11 @@ priv struct Figures {
     ram_total: Option<u64>,
     decode: Option<f64>,
     prefill: Option<f64>,
+    gpu: Option<f64> = .None,
+    cpu: Option<f64> = .None,
+    temperature: Option<f64> = .None,
+    watts: Option<f64> = .None,
+    queued: Option<u64> = .None,
 }
 
 priv fn active(models: Models) -> str {
@@ -163,11 +168,24 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
     let used: u64 = 0
     let total: u64 = 0
     let cards: u64 = 0
+    let gpu: Option<f64> = .None
+    let temperature: Option<f64> = .None
+    let watts: Option<f64> = .None
     let gpus = hw.field("gpus")?
     let step = gpus.next_elem()?
     while step is .Some(g) {
         used += g.opt_u64("mem_used")?.unwrap_or(0)
         total += g.opt_u64("mem_total")?.unwrap_or(0)
+        // Report the busiest and hottest cards, and total board power.
+        if (g.opt_f64("util") ?? .None) is .Some(v) {
+            if v > gpu.unwrap_or(-1.0) { gpu = .Some(v) }
+        }
+        if (g.opt_f64("temp") ?? .None) is .Some(v) {
+            if v > temperature.unwrap_or(-1.0) { temperature = .Some(v) }
+        }
+        if (g.opt_f64("power") ?? .None) is .Some(v) {
+            watts = .Some(watts.unwrap_or(0.0) + v)
+        }
         cards += 1
         step = gpus.next_elem()?
     }
@@ -208,7 +226,8 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
               vram_used: if cards > 0 { .Some(used) } else { .None },
               vram_total: if cards > 0 { .Some(total) } else { .None },
               ram_used: hw.opt_u64("ram_used")?, ram_total: hw.opt_u64("ram_total")?,
-              decode: decode, prefill: prefill }
+              decode: decode, prefill: prefill, gpu: gpu, temperature: temperature, watts: watts,
+              cpu: hw.opt_f64("cpu") ?? .None, queued: live.opt_u64("queued") ?? .None }
 }
 
 priv fn ensure_ready(port: u16) needs { Net, std.sys.Env } fails { Invalid, Offline } {

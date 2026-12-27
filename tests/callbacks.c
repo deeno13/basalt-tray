@@ -27,6 +27,21 @@ int main(void) {
     assert(tray_next() == 2); // One open for a single gesture.
     assert(PostMessageW(icon.hWnd, ICON_MSG, 1, WM_RBUTTONUP));
     assert(tray_next() == 3);
+    // Polling updates the graph once per sample, even while the panel is closed.
+    double values[VALUE_COUNT] = {0};
+    for (int i = 0; i <= HISTORY; ++i) {
+        values[GPU] = i;
+        values[CPU] = 100-i;
+        tray_update(L"Idle", 1, 0, 1, values, VALUE_COUNT);
+    }
+    tray_update(L"Loading", 1, 4, 0, values, VALUE_COUNT);
+    assert(panel.samples == HISTORY && panel.history[0][0] == 1);
+    assert(panel.history[1][HISTORY-1] == 100-HISTORY && panel.busy);
+    // The two menus use different command tables. Neither opens the Web UI.
+    assert(panel_proc(icon.hWnd, WM_COMMAND, MODELS+1, 0) == 0);
+    assert(tray_next() == SHOW_MODELS);
+    assert(panel_proc(icon.hWnd, WM_COMMAND, MORE+1, 0) == 0);
+    assert(tray_next() == SHOW_COMMANDS);
     DestroyWindow(icon.hWnd);
     return 0;
 }

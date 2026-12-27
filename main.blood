@@ -9,20 +9,20 @@ priv extern service Shell {
     fn menu() -> u64 = "CreatePopupMenu";
     fn append(menu: u64, flags: u32, id: u64, @ptr label: [u16]) -> i32 = "AppendMenuW";
     fn destroy(menu: u64) -> i32 = "DestroyMenu";
-    fn popup(menu: u64) -> u32 = "tray_popup";
+    fn panel() = "tray_panel";
+    fn update(@ptr label: [u16], color: u32, busy: u32, sample: u32, values: [f64]) = "tray_update";
+    fn popup(menu: u64, models: u32) -> u32 = "tray_popup";
     fn open(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW";
     fn submit(slot: u32, kind: u32, bytes: [u8]) -> i32 = "tray_submit";
     fn take(slot: u32, mut result: u32, mut output: [u8]) -> u32 = "tray_take";
 }
 
-priv const WEB: u32 = 7
 priv const CONFIG: u32 = 8
 priv const LOGS: u32 = 9
 priv const EXIT: u32 = 10
 priv const FIRST_MODEL: u32 = 100
 priv const DISABLED: u32 = 1
 priv const CHECKED: u32 = 8
-priv const POPUP: u32 = 16
 priv const SEPARATOR: u32 = 2048
 
 priv struct State {
@@ -93,29 +93,45 @@ priv fn item(menu: u64, id: u64, flags: u32, text: str) needs { Shell } {
     let _ = Shell.append(menu, flags, id, wide(text.replace("&", "&&")))
 }
 
-priv fn menu(state: State, choices: Vec<Preset>) -> u32 needs { Shell } {
+// Memory is in GiB. Negative values indicate a missing reading, including before the first poll.
+priv fn memory(bytes: Option<u64>) -> f64 {
+    match bytes {
+        .Some(b) => b.to_f64() / GIB,
+        _ => -1.0,
+    }
+}
+
+priv fn readings(f: Figures) -> Vec<f64> {
+    let queue = match f.queued {
+        .Some(n) => n.to_f64(),
+        _ => -1.0,
+    }
+    [memory(f.vram_used), memory(f.vram_total), memory(f.ram_used), memory(f.ram_total),
+     f.decode.unwrap_or(-1.0), f.prefill.unwrap_or(-1.0), f.gpu.unwrap_or(-1.0),
+     f.cpu.unwrap_or(-1.0), f.temperature.unwrap_or(-1.0), f.watts.unwrap_or(-1.0), queue]
+}
+
+priv fn update_panel(state: State, sample: u32) needs { Shell } {
+    let values = match state.figures {
+        .Some(f) => readings(f),
+        _ => readings(blank_figures("")),
+    }
+    Shell.update(wide(display(state)), state.color, state.pending, sample, values)
+}
+
+priv fn menu(state: State, choices: Vec<Preset>, models: bool) -> u32 needs { Shell } {
     let root = Shell.menu()
     defer Shell.destroy(root)
-    let sub = Shell.menu()
     let busy = state.pending != 0
-    item(root, 0, DISABLED, display(state))
-    match state.figures {
-        .Some(f) if f.ok => {
-            item(root, 0, DISABLED, "VRAM: ${gib(f.vram_used)} / ${gib(f.vram_total)} GiB")
-            item(root, 0, DISABLED, "RAM: ${gib(f.ram_used)} / ${gib(f.ram_total)} GiB")
-            item(root, 0, DISABLED, "Decode: ${rate(f.decode)} tok/s")
-            item(root, 0, DISABLED, "Prefill: ${rate(f.prefill)} tok/s")
+    if models {
+        if busy { return 0 }
+        for i in 0..choices.len() {
+            let name = choices[i].alias
+            item(root, FIRST_MODEL.to_u64() + i, if name == state.name { CHECKED } else { 0 }, name)
         }
-        _ => {}
+        if choices.is_empty() { item(root, 0, DISABLED, "No aliases found in config") }
+        return Shell.popup(root, 1)
     }
-    item(root, 0, SEPARATOR, "")
-    item(root, WEB.to_u64(), 0, "Open Web UI")
-    for i in 0..choices.len() {
-        let name = choices[i].alias
-        item(sub, FIRST_MODEL.to_u64() + i, if name == state.name { CHECKED } else { 0 }, name)
-    }
-    if choices.is_empty() { item(sub, 0, DISABLED, "No aliases found in config") }
-    item(root, sub, if busy { POPUP | DISABLED } else { POPUP }, "Load Model")
     item(root, UNLOAD.to_u64(), if busy || state.color != 2 { DISABLED } else { 0 }, "Unload Model")
     item(root, 0, SEPARATOR, "")
     item(root, START.to_u64(), if busy || state.color != 0 { DISABLED } else { 0 }, "Start Server (Idle)")
@@ -126,7 +142,7 @@ priv fn menu(state: State, choices: Vec<Preset>) -> u32 needs { Shell } {
     item(root, 0, SEPARATOR, "")
     item(root, EXIT.to_u64(), 0, "Exit Tray (Keep Server)")
     item(root, STOP_EXIT.to_u64(), if busy { DISABLED } else { 0 }, "Stop Server & Exit")
-    Shell.popup(root)
+    Shell.popup(root, 0)
 }
 
 priv fn web_url(port: u16) -> str { "http://127.0.0.1:$port/" }
@@ -143,9 +159,8 @@ priv fn submit(slot: u32, kind: u32, name: str) -> bool needs { Shell } {
     false
 }
 
-priv fn choose(mut state: State, cmd: u32, choices: Vec<Preset>) -> bool needs { Shell, std.sys.Env, std.sys.Fs } {
+priv fn choose(mut state: State, cmd: u32, choices: Vec<Preset>) -> bool needs { Shell, std.sys.Env } {
     if cmd == EXIT { return false }
-    if cmd == WEB { open(web_url(server_port(config_text()))) }
     if cmd == CONFIG { open(config_path(install_root())) }
     if cmd == LOGS {
         let home = std.os.env("USERPROFILE") ?? ""
@@ -169,6 +184,7 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
     let output = Vec.filled<u8>(65536, 0)
     let empty: Vec<u8> = []
     let _ = submit(0, POLL, "")
+    let sample: u32 = 0
     let previous = ""
     let color: u32 = 0
     loop {
@@ -178,11 +194,15 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
             previous = line.clone()
             color = state.color
         }
+        update_panel(state, sample)
+        sample = 0
         let event = Shell.next()
         if event == 0 { return }
+        if event == 3 { Shell.panel() }
         if event == 4 { open(web_url(server_port(config_text()))) }
         let code: u32 = 0
         if Shell.take(0, mut code, mut output) == POLL {
+            sample = 1
             let n: u64 = 0
             while n < output.len() && output[n] != 0 { n += 1 }
             let text = std.text.from_utf8_slice(output[0..n]) ?? ""
@@ -211,9 +231,9 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
             }
         }
         if event == 1 || done != 0 { let _ = submit(0, POLL, "") }
-        if event == 3 {
-            let choices = presets()
-            let cmd = menu(state, choices)
+        if event == 5 || event == 6 {
+            let choices: Vec<Preset> = if event == 5 { presets() } else { [] }
+            let cmd = menu(state, choices, event == 5)
             if !choose(mut state, cmd, choices) { return }
         }
     }
