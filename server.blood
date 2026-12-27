@@ -1,6 +1,6 @@
 namespace tray
 
-priv const PORT: u16 = 8082
+priv const DEFAULT_PORT: u16 = 8080
 priv const POLL: u32 = 1
 priv const START: u32 = 2
 priv const STOP: u32 = 3
@@ -15,6 +15,20 @@ priv fn install_root() -> str needs { std.sys.Env } {
 
 priv fn config_path(root: str) -> str { "$root\\basalt_config.json" }
 priv fn engine_path(root: str) -> str { "$root\\bin\\basalt.exe" }
+
+priv fn config_text() -> str needs { std.sys.Fs, std.sys.Env } {
+    std.sys.Fs.read_text(config_path(install_root())) ?? ""
+}
+
+priv fn server_port(text: str) -> u16 {
+    let config = std.json.Cursor.new(std.bytes.of_str(text))
+    let server = config.field("server") ?? return DEFAULT_PORT
+    let port = server.opt_u64("port") ?? return DEFAULT_PORT
+    match port {
+        .Some(n) if n > 0 && n <= 65535 => n.to_u16(),
+        _ => DEFAULT_PORT,
+    }
+}
 
 @derive(std.Json)
 priv struct Preset { alias: str }
@@ -85,11 +99,11 @@ priv struct Offline {}
 priv struct Invalid {}
 
 /// Synchronous WinHTTP is confined to the two worker slots. Never use a proxy or follow redirects.
-priv fn http(path: str, body: str) -> str needs { Net } fails { Offline, Invalid } {
+priv fn http(port: u16, path: str, body: str) -> str needs { Net } fails { Offline, Invalid } {
     let session = Net.open(wide("Basalt-Ada Tray"), 1, 0, 0, 0)
     if session == 0 { fail Invalid {} }
     defer Net.close(session)
-    let conn = Net.connect(session, wide("127.0.0.1"), PORT, 0)
+    let conn = Net.connect(session, wide("127.0.0.1"), port, 0)
     if conn == 0 { fail Invalid {} }
     defer Net.close(conn)
     let post = !body.is_empty()
@@ -122,8 +136,8 @@ priv fn http(path: str, body: str) -> str needs { Net } fails { Offline, Invalid
 
 priv fn keep(_bytes: Vec<u8>) {}
 
-priv fn models() -> Models needs { Net } fails { Invalid, Offline } {
-    let body = http("/v1/models", "")?
+priv fn models(port: u16) -> Models needs { Net } fails { Invalid, Offline } {
+    let body = http(port, "/v1/models", "")?
     let parsed = std.json.decode<Models>(body) catch {
         std.json.Bad { .. } => fail Invalid {}
     }
@@ -197,9 +211,9 @@ priv fn poll_figures(body: str, name: str) -> Figures fails { std.json.Bad } {
               decode: decode, prefill: prefill }
 }
 
-priv fn ensure_ready() needs { Net, std.sys.Env } fails { Invalid, Offline } {
+priv fn ensure_ready(port: u16) needs { Net, std.sys.Env } fails { Invalid, Offline } {
     let running = try {
-        let _ = models()?
+        let _ = models(port)?
         true
     } catch {
         Invalid {} => fail Invalid {},
@@ -212,49 +226,49 @@ priv fn ensure_ready() needs { Net, std.sys.Env } fails { Invalid, Offline } {
     let deadline = Net.now() + 90000
     while Net.now() < deadline {
         Net.sleep(500)
-        let ready: Option<Models> = try models()
+        let ready: Option<Models> = try models(port)
         if ready.is_some() { return }
     }
     fail Offline {}
 }
 
-priv fn stop_server() -> u32 needs { Net, std.sys.Env } {
+priv fn stop_server(port: u16) -> u32 needs { Net, std.sys.Env } {
     // Pin the verified port owner before pausing. A busy engine must stay alive.
     let root = install_root()
-    let h = Net.listener(PORT, wide(engine_path(root)), wide(config_path(root)))
+    let h = Net.listener(port, wide(engine_path(root)), wide(config_path(root)))
     if h == 0 { return 10 }
     defer Net.release(h)
     // /pause also blocks admission when it reports "busy". Let a running
     // request refuse /v1/unload first, without changing admission at all.
-    let current: Option<Models> = try models()
+    let current: Option<Models> = try models(port)
     let .Some(rows) = current else { return 10 }
     for row in rows.data {
         if row.status.value == "loading" { return 11 }
         if row.status.value == "loaded" {
             let body = std.json.encode(Target { model: row.id.clone() })
-            if (http("/v1/unload", body) ?? "").is_empty() { return 11 }
+            if (http(port, "/v1/unload", body) ?? "").is_empty() { return 11 }
         }
     }
-    let answer = http("/pause", r#"{"unload":true}"#) ?? ""
+    let answer = http(port, "/pause", r#"{"unload":true}"#) ?? ""
     let reply = std.json.decode<Pause>(answer) ?? Pause { unload: "unknown" }
     if reply.unload == "unloaded" || reply.unload == "not loaded" {
-        if Net.stop(h, PORT) != 0 { return 0 }
+        if Net.stop(h, port) != 0 { return 0 }
     }
     let deadline = Net.now() + 30000
     while Net.now() < deadline {
-        if !(http("/wake", "{}") ?? "").is_empty() { return 11 }
+        if !(http(port, "/wake", "{}") ?? "").is_empty() { return 11 }
         Net.sleep(1000)
     }
     12
 }
 
-priv fn work(kind: u32, alias: str, mut output: [u8]) -> u32 needs { Net, std.sys.Env } fails { Invalid, Offline } {
+priv fn work(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Net, std.sys.Env } fails { Invalid, Offline } {
     if kind == POLL {
-        let name = active(models()?)
+        let name = active(models(port)?)
         // The figures are best-effort: a server that answers /v1/models but not /metrics
         // still reports its state, with ok false.
         let figures = try {
-            let body = http("/metrics", "")?
+            let body = http(port, "/metrics", "")?
             poll_figures(body, name)?
         } catch {
             Offline {} => blank_figures(name),
@@ -268,11 +282,11 @@ priv fn work(kind: u32, alias: str, mut output: [u8]) -> u32 needs { Net, std.sy
         output[bytes.len()] = 0
         return 0
     }
-    if kind == START || kind == LOAD { ensure_ready()? }
-    if kind == STOP || kind == STOP_EXIT { return stop_server() }
+    if kind == START || kind == LOAD { ensure_ready(port)? }
+    if kind == STOP || kind == STOP_EXIT { return stop_server(port) }
     if kind == LOAD || kind == UNLOAD {
         let path = if kind == LOAD { "/v1/load" } else { "/v1/unload" }
-        let _ = http(path, std.json.encode(Target { model: alias.clone() }))?
+        let _ = http(port, path, std.json.encode(Target { model: alias.clone() }))?
     }
     0
 }
@@ -280,8 +294,10 @@ priv fn work(kind: u32, alias: str, mut output: [u8]) -> u32 needs { Net, std.sy
 /// Win32 invokes this on a worker with a private copy of the selected alias.
 @export("tray_work")
 pub fn tray_work(kind: u32, input: [u8], mut output: [u8]) -> u32 {
-    provide { Net, std.sys.SystemEnv } {
+    provide { Net, std.sys.Host } {
+        // Use one port throughout a job, including listener verification and shutdown.
+        let port = server_port(config_text())
         let alias = std.text.from_utf8_slice(input) ?? ""
-        work(kind, alias, mut output) catch { Offline {} => 1, Invalid {} => 2 }
+        work(port, kind, alias, mut output) catch { Offline {} => 1, Invalid {} => 2 }
     }
 }

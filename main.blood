@@ -20,7 +20,6 @@ priv const CONFIG: u32 = 8
 priv const LOGS: u32 = 9
 priv const EXIT: u32 = 10
 priv const FIRST_MODEL: u32 = 100
-priv const URL: str = "http://127.0.0.1:8082/"
 priv const DISABLED: u32 = 1
 priv const CHECKED: u32 = 8
 priv const POPUP: u32 = 16
@@ -86,8 +85,7 @@ priv fn tip(state: State) -> str {
 }
 
 priv fn presets() -> Vec<Preset> needs { std.sys.Fs, std.sys.Env } {
-    let text = std.sys.Fs.read_text(config_path(install_root())) ?? ""
-    let config = std.json.decode<Config>(text) ?? Config { models: [] }
+    let config = std.json.decode<Config>(config_text()) ?? Config { models: [] }
     config.models
 }
 
@@ -131,6 +129,8 @@ priv fn menu(state: State, choices: Vec<Preset>) -> u32 needs { Shell } {
     Shell.popup(root)
 }
 
+priv fn web_url(port: u16) -> str { "http://127.0.0.1:$port/" }
+
 priv fn open(file: str) needs { Shell } {
     if Shell.open(0, 0, wide(file), 0, 0, 1) <= 32 {
         Shell.error(wide("Windows could not open $file"))
@@ -143,9 +143,9 @@ priv fn submit(slot: u32, kind: u32, name: str) -> bool needs { Shell } {
     false
 }
 
-priv fn choose(mut state: State, cmd: u32, choices: Vec<Preset>) -> bool needs { Shell, std.sys.Env } {
+priv fn choose(mut state: State, cmd: u32, choices: Vec<Preset>) -> bool needs { Shell, std.sys.Env, std.sys.Fs } {
     if cmd == EXIT { return false }
-    if cmd == WEB { open(URL) }
+    if cmd == WEB { open(web_url(server_port(config_text()))) }
     if cmd == CONFIG { open(config_path(install_root())) }
     if cmd == LOGS {
         let home = std.os.env("USERPROFILE") ?? ""
@@ -180,7 +180,7 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
         }
         let event = Shell.next()
         if event == 0 { return }
-        if event == 4 { open(URL) }
+        if event == 4 { open(web_url(server_port(config_text()))) }
         let code: u32 = 0
         if Shell.take(0, mut code, mut output) == POLL {
             let n: u64 = 0
@@ -201,10 +201,10 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
             if code == 0 && done == STOP_EXIT { return }
             if code != 0 {
                 let message = match code {
-                    10 => "Could not verify this Basalt installation owns port 8082. Nothing was stopped.",
+                    10 => "Could not verify this Basalt installation owns the configured port. Nothing was stopped.",
                     11 => "Could not stop safely. Check for active requests and try again.",
                     12 => "Basalt may still be paused. Resume it in the Web UI after active requests finish.",
-                    1 => "Could not reach Basalt. Check the server log and port 8082.",
+                    1 => "Could not reach Basalt. Check the server log and configured port.",
                     _ => "Basalt did not complete the request. Check the config and logs.",
                 }
                 Shell.error(wide(message))

@@ -10,6 +10,21 @@ test "the engine and config share the selected installation" {
     }
 }
 
+test "the web UI uses the configured server port on loopback" {
+    let port = server_port(r#"{"server":{"host":"0.0.0.0","port":9123}}"#)
+    assert port == 9123
+    assert web_url(port) == "http://127.0.0.1:9123/"
+}
+
+test "an absent or unusable server port falls back to 8080" {
+    assert web_url(server_port("")) == "http://127.0.0.1:8080/"
+    assert server_port("{}") == 8080
+    assert server_port(r#"{"server":{}}"#) == 8080
+    assert server_port(r#"{"server":{"port":0}}"#) == 8080
+    assert server_port(r#"{"server":{"port":65536}}"#) == 8080
+    assert server_port(r#"{"server":{"port":"bad"}}"#) == 8080
+}
+
 test "the selected alias comes from the loaded row, not the first preset" {
     let json = r#"{"data":[{"id":"A","owned_by":"basalt","status":{"value":"unloaded"}},{"id":"B","owned_by":"basalt","status":{"value":"loaded"},"meta":{}}]}"#
     let name = active(std.json.decode<Models>(json)?)
