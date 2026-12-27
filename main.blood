@@ -6,9 +6,7 @@ priv extern service Shell {
     fn error(@ptr message: [u16]) = "tray_error";
     fn cleanup() = "tray_cleanup";
     fn next() -> u32 = "tray_next";
-    fn clear() = "tray_clear";
-    fn append(id: u32, flags: u32, @ptr label: [u16]) = "tray_item";
-    fn list(models: u32) = "tray_list";
+    fn list(request: u32, rows: [Row], @ptr labels: [u16]) = "tray_list";
     fn panel() = "tray_panel";
     fn update(@ptr label: [u16], color: u32, busy: u32, sample: u32, values: Readings) = "tray_update";
     fn open(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW";
@@ -90,10 +88,6 @@ priv fn presets() -> Vec<Preset> needs { std.sys.Fs, std.sys.Env } {
     config.models
 }
 
-priv fn item(id: u32, flags: u32, text: str) needs { Shell } {
-    Shell.append(id, flags, wide(text))
-}
-
 priv fn memory(bytes: Option<u64>) -> f64 {
     match bytes {
         .Some(b) => b.to_f64() / GIB,
@@ -133,29 +127,47 @@ priv fn update_panel(state: State, sample: u32) needs { Shell } {
     Shell.update(wide(headline(state)), state.color, state.pending, sample, values)
 }
 
-/// Fills the panel's open list. Only commands that apply to the current state are offered.
-priv fn fill(state: State, choices: Vec<Preset>, models: bool) needs { Shell } {
-    Shell.clear()
+priv struct Item { id: u32, flags: u32 = 0, label: str }
+
+/// The model list: every alias in the config, then the way to unload the current one.
+priv fn model_items(state: State, choices: Vec<Preset>) -> Vec<Item> {
     let off: u32 = if state.pending != 0 { ITEM_DISABLED } else { 0 }
-    if models {
-        for i in 0..choices.len() {
-            let name = choices[i].alias
-            item(FIRST_MODEL + i.to_u32(), if name == state.name { off + ITEM_CHECKED } else { off }, name)
-        }
-        if choices.is_empty() {
-            item(0, ITEM_DISABLED, "No models in the config")
-            item(CONFIG, 0, "Open config")
-        }
-        if state.color == 2 { item(UNLOAD, off + ITEM_GROUP, "Unload model") }
-        Shell.list(1)
-        return
+    let items: Vec<Item> = []
+    for i in 0..choices.len() {
+        let name = choices[i].alias.clone()
+        items.push(Item { id: FIRST_MODEL + i.to_u32(), flags: if name == state.name { off + ITEM_CHECKED } else { off }, label: name })
     }
-    if state.color == 0 { item(START, off, "Start server") } else { item(STOP, off, "Stop server") }
-    item(CONFIG, ITEM_GROUP, "Open config")
-    item(LOGS, 0, "Open logs folder")
-    item(EXIT, ITEM_GROUP, "Exit tray, keep server")
-    if state.label != "Server stopped" { item(STOP_EXIT, off, "Stop server and exit") }
-    Shell.list(0)
+    if choices.is_empty() {
+        items.push(Item { id: 0, flags: ITEM_DISABLED, label: "No models in the config" })
+        items.push(Item { id: CONFIG, label: "Open config" })
+    }
+    if state.color == 2 { items.push(Item { id: UNLOAD, flags: off + ITEM_GROUP, label: "Unload model" }) }
+    items
+}
+
+/// The More list. Only commands that apply to the current state are offered.
+priv fn command_items(state: State) -> Vec<Item> {
+    let off: u32 = if state.pending != 0 { ITEM_DISABLED } else { 0 }
+    let items = [
+        if state.color == 0 { Item { id: START, flags: off, label: "Start server" } }
+        else { Item { id: STOP, flags: off, label: "Stop server" } },
+        Item { id: CONFIG, flags: ITEM_GROUP, label: "Open config" },
+        Item { id: LOGS, label: "Open logs folder" },
+        Item { id: EXIT, flags: ITEM_GROUP, label: "Exit tray, keep server" },
+    ]
+    if state.label != "Server stopped" { items.push(Item { id: STOP_EXIT, flags: off, label: "Stop server and exit" }) }
+    items
+}
+
+/// Answers SHOW_MODELS or SHOW_COMMANDS.
+priv fn send(request: u32, items: Vec<Item>) needs { Shell } {
+    let labels: Vec<u16> = []
+    let rows: Vec<Row> = []
+    for item in items {
+        rows.push(Row { id: item.id, flags: item.flags, label: labels.len().to_u32() })
+        for unit in wide(item.label) { labels.push(unit) }
+    }
+    Shell.list(request, rows, labels)
 }
 
 priv fn web_url(port: u16) -> str { "http://127.0.0.1:$port/" }
@@ -251,9 +263,9 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
         if event == TICK || done != 0 { let _ = submit(0, POLL, "") }
         if event == SHOW_MODELS {
             choices = presets()
-            fill(state, choices, true)
+            send(SHOW_MODELS, model_items(state, choices))
         }
-        if event == SHOW_COMMANDS { fill(state, [], false) }
+        if event == SHOW_COMMANDS { send(SHOW_COMMANDS, command_items(state)) }
         if event >= COMMAND && !choose(mut state, event - COMMAND, choices) { return }
     }
 }

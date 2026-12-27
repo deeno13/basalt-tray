@@ -1,6 +1,5 @@
 // Native, modeless flyout. Blood supplies the readings and the lists on the UI thread.
 enum { SIMPLE, ADVANCED, MODELS, WEB_UI, MORE, ROW, ROWS = 12, CONTROL_COUNT = ROW + ROWS };
-enum { MAX_ITEMS = 64 };
 enum { WIDTH = 400, COMPACT = 388, FULL = 668, ROW_HEIGHT = 38, GAP = 9, HISTORY = 41,
        MARGIN = 20 }; // MARGIN is the transparent border that holds the shadow
 enum { UI, STRONG, MONO, GLYPH };
@@ -25,7 +24,7 @@ static struct {
     COLORREF tint; // status color before the current one
     Tween tween[TWEENS];
     double ox, oy; // drawing origin, in design units
-    Item items[MAX_ITEMS];
+    Item *items;
 } panel;
 
 typedef struct { COLORREF bg, card, line, raised, hover, edge, ink, muted, ember, steel, warning, online; } Palette;
@@ -899,21 +898,18 @@ void tray_update(const wchar_t *status, unsigned color, unsigned busy, unsigned 
     request_frame();
 }
 
-void tray_clear(void) { panel.count = 0; }
-
-void tray_item(unsigned id, unsigned flags, const wchar_t *text) {
-    if (panel.count == MAX_ITEMS) return;
-    Item *item = &panel.items[panel.count++];
-    item->id = id;
-    item->flags = flags;
-    wcsncpy_s(item->text, ARRAYSIZE(item->text), text, _TRUNCATE);
-}
-
-void tray_list(unsigned models) {
+// Answers SHOW_MODELS or SHOW_COMMANDS with the whole list.
+void tray_list(unsigned request, const Row *rows, size_t count, const wchar_t *labels) {
     // The list may have closed, or switched, since the request was posted.
-    if (panel.open != (models ? MODELS : MORE)) {
-        if (!panel.open) panel.count = 0;
-        return;
+    if (panel.open != (request == SHOW_MODELS ? MODELS : MORE)) return;
+    Item *items = realloc(panel.items, max(count,1)*sizeof *items);
+    if (!items) return;
+    panel.items = items;
+    panel.count = (int)count;
+    for (size_t i = 0; i < count; ++i) {
+        items[i].id = rows[i].id;
+        items[i].flags = rows[i].flags;
+        wcsncpy_s(items[i].text, ARRAYSIZE(items[i].text), labels+rows[i].label, _TRUNCATE);
     }
     if (!panel.fresh) { // A refresh keeps the current row.
         layout();

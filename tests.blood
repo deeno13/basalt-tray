@@ -157,3 +157,24 @@ test "blank figures hide the section and keep the name" {
     assert figure_name(.Some(b)) == "M"
     assert figure_name(.None) == ""
 }
+
+/// A list as "id flags label" lines.
+priv fn listed(items: Vec<Item>) -> str {
+    std.text.join(["${i.id} ${i.flags} ${i.label}" for i in items], "\n")
+}
+
+test "the model list checks the loaded alias and offers to unload it" {
+    let choices: Vec<Preset> = [Preset { alias: "A" }, Preset { alias: "B" }]
+    let state = State { color: 2, label: "Loaded: B", name: "B" }
+    assert listed(model_items(state, choices)) == "100 0 A\n101 8 B\n5 2 Unload model"
+    state.pending = LOAD
+    assert listed(model_items(state, choices)) == "100 1 A\n101 9 B\n5 3 Unload model"
+    assert listed(model_items(State { color: 1 }, [])) == "0 1 No models in the config\n8 0 Open config"
+}
+
+test "the More list offers what the server state allows" {
+    let rest = "8 2 Open config\n9 0 Open logs folder\n10 2 Exit tray, keep server"
+    assert listed(command_items(status(UNREACHABLE, ""))) == "2 0 Start server\n$rest"
+    assert listed(command_items(status(REFUSED, ""))) == "2 0 Start server\n$rest\n6 0 Stop server and exit"
+    assert listed(command_items(status(0, ""))) == "3 0 Stop server\n$rest\n6 0 Stop server and exit"
+}

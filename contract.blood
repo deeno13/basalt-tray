@@ -31,6 +31,11 @@ priv const OFF: u32 = 0
 priv const IDLE: u32 = 1
 priv const LOADED: u32 = 2
 
+/// One list item as C sees it. label is where its text starts in the labels sent with it.
+@repr(C)
+@derive(Copy)
+priv struct Row { id: u32, flags: u32, label: u32 }
+
 /// One snapshot for the panel. Memory is in GiB and a negative number is a missing reading.
 /// C sees an array of doubles, so the order matters.
 @repr(C)
