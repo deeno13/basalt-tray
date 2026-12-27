@@ -31,7 +31,7 @@ Starting the tray only polls the server. Click the icon to open the Web UI (by d
 - Every three seconds a worker sends `GET /v1/models` and, best-effort, `GET /metrics`. Only `data[].status.value == "loaded"` marks an alias active. A second worker handles commands without blocking the panel.
 - **Simple** shows decode and prefill rates, plus VRAM and system RAM in GiB. The hexagons show the fraction in use. Rates use live data when available and otherwise the most recent usable request, marked **Last**. Prefill needs at least 512 new prompt tokens. A dash means no reading.
 - **Advanced** adds charts of the last 40 polls for decode, prefill, GPU and CPU, plus GPU temperature, GPU power against its limit, queued requests, context tokens in use, cache reuse and requests served. Cache reuse is the share of prompt tokens the server reports as reused. On multi-GPU systems the tray sums VRAM, power and power limits, and shows the highest utilization and temperature. The tray saves the view in `HKCU\Software\BasaltTray\Advanced`.
-- Select the model name at the top of the panel to load another alias from the current config or unload the current one. **More** offers the server, config, logs and exit commands that apply to the current state. Tab or the arrow keys move focus, and Enter or Space activates a button. Escape closes an open list, then the panel. Clicking outside also closes the panel.
+- Select the model name at the top of the panel to load another alias from the current config or unload the current one. **More** offers the server, config, logs and exit commands that apply to the current state. Tab or the arrow keys move focus, and Enter or Space activates a button. Escape closes an open list, then the panel. Clicking outside also closes the panel. Turning off **Animation effects** in Windows settings also turns off the panel's motion.
 - **Start server** runs `bin\basalt.exe serve --config <absolute config path> --lazy` in the installation directory. The server keeps its configured bind address. The tray talks only to loopback. Server output goes to `%USERPROFILE%\.cache\basalt\tray-server.log` alongside Basalt's engine log directories.
 - Loading a model starts the lazy server if necessary and waits for readiness. Load and unload send `POST /v1/load` and `POST /v1/unload` with `{"model":"<alias>"}`. Unloading leaves the listener running.
 - **Stop server** requires a matching local Python `-m serve.server` listener with this installation's engine and config arguments. It requests unload first, then `POST /pause` with `{"unload":true}` to prevent further work. This release lacks an HTTP shutdown route. After Basalt confirms unload or no loaded model, Windows terminates only the verified listener. A failed pause or stop triggers `POST /wake` with `{}` to resume admission. An unverified listener is left alone.
@@ -48,7 +48,7 @@ $env:BLOOD_CC = "$env:LOCALAPPDATA\Programs\LLVM-21.1.8\bin\clang.exe"
 & $blood check
 & $blood lint
 & $blood test --release
-clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\callbacks.c -o "$env:TEMP\tray-callbacks.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -ldwmapi
+clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\callbacks.c -o "$env:TEMP\tray-callbacks.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus
 & "$env:TEMP\tray-callbacks.exe"
 & $blood build --release --opt z -o "$env:TEMP\basalt-tray.exe"
 ```

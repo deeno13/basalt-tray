@@ -10,7 +10,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <wchar.h>
-#include <dwmapi.h>
 #include <windowsx.h>
 
 enum { ICON_MSG = WM_APP + 1, DONE_MSG, ACTION_MSG };

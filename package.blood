@@ -8,7 +8,7 @@ Package {
         ]
         windows: Link {
             c_sources: ["win32.c"]
-            libs: ["user32", "gdi32", "shell32", "winhttp", "iphlpapi", "advapi32", "dwmapi"]
+            libs: ["user32", "gdi32", "shell32", "winhttp", "iphlpapi", "advapi32", "gdiplus"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }
