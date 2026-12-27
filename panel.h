@@ -40,6 +40,16 @@ static void theme(void) {
         colors = (Palette){bg,fg,fg,GetSysColor(COLOR_GRAYTEXT),bg,bg,GetSysColor(COLOR_HIGHLIGHT),
                            fg,fg,GetSysColor(COLOR_HIGHLIGHTTEXT),fg};
     }
+    // Popup menus follow the app theme only through these uxtheme ordinals (Windows 10 1809+).
+    // 1 allows dark mode. Without them the menus stay light.
+    HMODULE ux = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    int (WINAPI *app_mode)(int) = ux ? (int (WINAPI *)(int))GetProcAddress(ux, MAKEINTRESOURCEA(135)) : NULL;
+    void (WINAPI *flush_menus)(void) = ux ? (void (WINAPI *)(void))GetProcAddress(ux, MAKEINTRESOURCEA(136)) : NULL;
+    if (app_mode && flush_menus) {
+        app_mode(1);
+        flush_menus();
+    }
+    if (ux) FreeLibrary(ux);
     BOOL dark = !panel.light;
     DWORD round = 2;
     DwmSetWindowAttribute(panel.window, 20, &dark, sizeof dark);
