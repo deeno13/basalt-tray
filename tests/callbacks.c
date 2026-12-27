@@ -63,7 +63,7 @@ int main(void) {
     assert(panel.list.open == MODELS && tray_next() == SHOW_MODELS);
     Row models[20];
     for (unsigned i = 0; i < 20; ++i) models[i] = (Row){ FIRST_MODEL+i, i == 9 ? ITEM_CHECKED : 0, 0 };
-    tray_list(SHOW_MODELS, models, 20, L"Model");
+    assert(tray_list(SHOW_MODELS, models, 20, L"Model"));
     assert(panel.list.first == 5 && GetFocus() == panel.button[ROW+4]);
     move_focus(1); // Scrolls one row and stays on the last visible button.
     assert(panel.list.first == 6 && GetFocus() == panel.button[ROW+4] && !IsWindowVisible(panel.button[ROW+5]));
@@ -76,8 +76,8 @@ int main(void) {
     assert(panel_proc(panel.window, WM_COMMAND, ROW+5, 0) == 0);
     assert(!panel.list.open && GetFocus() == panel.button[MODELS]);
     assert(tray_next() == COMMAND+FIRST_MODEL+10);
-    // A late answer must not reopen the list.
-    tray_list(SHOW_MODELS, models, 20, L"Model");
+    // A late answer must not reopen the list, and says so, because the click above names a row of the old one.
+    assert(!tray_list(SHOW_MODELS, models, 20, L"Model"));
     assert(!panel.list.open && !IsWindowVisible(panel.button[ROW]));
     assert(panel_proc(panel.window, WM_COMMAND, MORE+1, 0) == 0);
     assert(tray_next() == SHOW_COMMANDS);

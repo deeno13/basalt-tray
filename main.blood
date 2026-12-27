@@ -6,7 +6,7 @@ priv extern service Shell {
     fn error(@ptr message: [u16]) = "tray_error";
     fn cleanup() = "tray_cleanup";
     fn next() -> u32 = "tray_next";
-    fn list(request: u32, rows: [Row], @ptr labels: [u16]) = "tray_list";
+    fn list(request: u32, rows: [Row], @ptr labels: [u16]) -> i32 = "tray_list";
     fn panel() = "tray_panel";
     fn update(@ptr label: [u16], color: u32, busy: u32, sample: u32, values: Readings) = "tray_update";
     fn open(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW";
@@ -27,15 +27,15 @@ priv fn update_panel(state: State, sample: u32) needs { Shell } {
     Shell.update(wide(headline(state)), color(state), state.pending, sample, values)
 }
 
-/// Answers SHOW_MODELS or SHOW_COMMANDS.
-priv fn send(request: u32, items: Vec<Item>) needs { Shell } {
+/// Answers SHOW_MODELS or SHOW_COMMANDS. False when the list has closed since.
+priv fn send(request: u32, items: Vec<Item>) -> bool needs { Shell } {
     let labels: Vec<u16> = []
     let rows: Vec<Row> = []
     for item in items {
         rows.push(Row { id: item.id, flags: item.flags, label: labels.len().to_u32() })
         for unit in wide(item.label) { labels.push(unit) }
     }
-    Shell.list(request, rows, labels)
+    Shell.list(request, rows, labels) != 0
 }
 
 priv fn web_url(port: u16) -> str { "http://127.0.0.1:$port/" }
@@ -109,10 +109,11 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
         }
         if event == TICK || done != 0 { let _ = submit(0, POLL, "") }
         if event == SHOW_MODELS {
-            choices = presets()
-            send(SHOW_MODELS, model_items(state, choices))
+            // A click names a place in the list on screen, so keep the choices that list was made from.
+            let latest = presets()
+            if send(SHOW_MODELS, model_items(state, latest)) { choices = move latest }
         }
-        if event == SHOW_COMMANDS { send(SHOW_COMMANDS, command_items(state)) }
+        if event == SHOW_COMMANDS { let _ = send(SHOW_COMMANDS, command_items(state)) }
         if event >= COMMAND {
             let next = chosen(state, event - COMMAND, choices)
             if !perform(mut state, next) { return }

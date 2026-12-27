@@ -860,8 +860,8 @@ void tray_update(const wchar_t *status, unsigned color, unsigned busy, unsigned 
     request_frame();
 }
 
-// Answers SHOW_MODELS or SHOW_COMMANDS with the whole list.
-void tray_list(unsigned request, const Row *rows, size_t count, const wchar_t *labels) {
+// Answers SHOW_MODELS or SHOW_COMMANDS with the whole list. Returns 0 if the panel did not take it.
+int tray_list(unsigned request, const Row *rows, size_t count, const wchar_t *labels) {
     int answer = receive(&panel.list, request, rows, count, labels);
     if (answer == REFRESHED) { // keeps the current row
         place();
@@ -874,4 +874,5 @@ void tray_list(unsigned request, const Row *rows, size_t count, const wchar_t *l
         place();
         if (count) focus_item(start_item(&panel.list));
     }
+    return answer != IGNORED;
 }
