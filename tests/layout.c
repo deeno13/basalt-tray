@@ -62,10 +62,19 @@ int main(void) {
     assert(send_models(3, 0) == IGNORED && list.count == 100 && list.fresh);
     expect_list(&list, 0);
 
-    // A scrolled list that fades while the view grows keeps its frame around its last item.
+    // A list that fades while the view grows keeps its rows, wherever it was scrolled to.
+    for (int first = 0; first <= 95; first += 19) {
+        list.first = first;
+        int height = height_of(arrange(&list, 0, FALSE).list);
+        for (int i = 0; i <= 10; ++i) assert(height_of(arrange(&list, i/10.0, FALSE).list) == height);
+    }
+    // One that fades while the view shrinks stays above the footer.
+    open_models(100, 0);
+    scroll(&list, 0, 1);
+    expect_list(&list, 0);
     for (int i = 0; i <= 10; ++i) {
         Layout fading = arrange(&list, i/10.0, FALSE);
-        assert(fading.rows == 5 && height_of(fading.list) == height_of(end.list));
+        assert(fading.list.bottom < fading.control[MORE].top);
     }
 
     // A refresh keeps the place, and a shorter list pulls it back.

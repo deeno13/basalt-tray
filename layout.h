@@ -18,6 +18,7 @@ typedef struct {
     int shown;  // the list being drawn, which outlives open while it fades out
     BOOL fresh; // open has changed and Blood has not sent the new items yet
     int count, first; // first is the item in the top row
+    double view; // the view the open list was last placed for
     Item *items;
 } List;
 
@@ -31,6 +32,9 @@ typedef struct {
 
 static double lerp(double a, double b, double t) { return a+(b-a)*t; }
 static int pixel(double n, int dpi) { return (int)lround(n*dpi/96); }
+
+// Whether the rows on screen belong to the open list and take input.
+static BOOL live(const List *list) { return list->open && !list->fresh; }
 
 // view runs from 0 for Simple to 1 for Advanced.
 static double footer_at(double view) { return lerp(COMPACT, FULL, view)-52; }
@@ -47,8 +51,8 @@ static Layout arrange(const List *list, double view, BOOL below) {
     int foot = (int)lround(l.footer);
     const RECT fixed[ROW] = { {230,15,306,43}, {306,15,382,43}, {16,56,384,104}, {16,foot,196,foot+36}, {204,foot,384,foot+36} };
     memcpy(l.control, fixed, sizeof fixed);
-    // The view can grow while a scrolled list fades out, so stop at its last item.
-    l.rows = max(0, min(room(list, view), list->count-list->first));
+    // The view can grow while a list fades out. It must not gain rows then.
+    l.rows = max(0, min(room(list, live(list) ? view : min(view, list->view)), list->count-list->first));
     int left = list->shown == MODELS ? 16 : 136, right = list->count > l.rows ? 370 : 378, y = 6;
     for (int i = 0; i < l.rows; ++i) {
         if (i && list->items[list->first+i].flags & ITEM_GROUP) y += GAP;
@@ -73,14 +77,12 @@ static BOOL on_panel(const Layout *l, POINT at, int dpi) {
     return PtInRect(&inside, at);
 }
 
-// Whether the rows on screen belong to the open list and take input.
-static BOOL live(const List *list) { return list->open && !list->fresh; }
-
 static const Item *item_at(const List *list, int row) {
     return live(list) && list->first+row < list->count ? &list->items[list->first+row] : NULL;
 }
 
 static void scroll(List *list, int by, double view) {
+    list->view = view;
     list->first = max(0, min(list->first+by, list->count-room(list, view)));
 }
 
