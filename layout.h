@@ -18,7 +18,7 @@ typedef struct {
     int shown;  // the list being drawn, which outlives open while it fades out
     BOOL fresh; // open has changed and Blood has not sent the new items yet
     int count, first; // first is the item in the top row
-    double view; // the view the open list was last placed for
+    double view; // the view when the list being drawn closed
     Item *items;
 } List;
 
@@ -51,7 +51,7 @@ static Layout arrange(const List *list, double view, BOOL below) {
     int foot = (int)lround(l.footer);
     const RECT fixed[ROW] = { {230,15,306,43}, {306,15,382,43}, {16,56,384,104}, {16,foot,196,foot+36}, {204,foot,384,foot+36} };
     memcpy(l.control, fixed, sizeof fixed);
-    // The view can grow while a list fades out. It must not gain rows then.
+    // The view can grow while a list fades out. The list must not gain rows then.
     l.rows = max(0, min(room(list, live(list) ? view : min(view, list->view)), list->count-list->first));
     int left = list->shown == MODELS ? 16 : 136, right = list->count > l.rows ? 370 : 378, y = 6;
     for (int i = 0; i < l.rows; ++i) {
@@ -82,7 +82,6 @@ static const Item *item_at(const List *list, int row) {
 }
 
 static void scroll(List *list, int by, double view) {
-    list->view = view;
     list->first = max(0, min(list->first+by, list->count-room(list, view)));
 }
 
@@ -106,8 +105,9 @@ static int start_item(const List *list) {
     return i;
 }
 
-// kind is MODELS or MORE, or 0 to close.
-static void expect_list(List *list, int kind) {
+// kind is MODELS or MORE, or 0 to close. view is the one on screen now, even mid-animation.
+static void expect_list(List *list, int kind, double view) {
+    if (live(list)) list->view = view;
     list->open = kind;
     list->fresh = kind != 0;
 }

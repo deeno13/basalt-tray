@@ -14,7 +14,7 @@ static int send_models(int count, int checked) {
 }
 
 static void open_models(int count, int checked) {
-    expect_list(&list, MODELS);
+    expect_list(&list, MODELS, 0);
     assert(send_models(count, checked) == OPENED);
 }
 
@@ -22,7 +22,7 @@ static int height_of(RECT r) { return r.bottom-r.top; }
 
 int main(void) {
     // Rows take input only once the items they ask for have arrived.
-    expect_list(&list, MODELS);
+    expect_list(&list, MODELS, 0);
     assert(!live(&list) && !item_at(&list, 0));
     assert(send_models(100, 9) == OPENED && live(&list));
     // Every item arrives, however long the config is.
@@ -56,25 +56,24 @@ int main(void) {
     assert(end.control[ROW+4].bottom == end.list.bottom-6);
 
     // A late answer changes nothing in a list that is fading out, or for another list.
-    expect_list(&list, 0);
+    expect_list(&list, 0, 0);
     assert(send_models(3, 0) == IGNORED && list.count == 100 && list.shown == MODELS);
-    expect_list(&list, MORE);
+    expect_list(&list, MORE, 0);
     assert(send_models(3, 0) == IGNORED && list.count == 100 && list.fresh);
-    expect_list(&list, 0);
+    expect_list(&list, 0, 0);
 
-    // A list that fades while the view grows keeps its rows, wherever it was scrolled to.
-    for (int first = 0; first <= 95; first += 19) {
-        list.first = first;
-        int height = height_of(arrange(&list, 0, FALSE).list);
-        for (int i = 0; i <= 10; ++i) assert(height_of(arrange(&list, i/10.0, FALSE).list) == height);
-    }
-    // One that fades while the view shrinks stays above the footer.
-    open_models(100, 0);
-    scroll(&list, 0, 1);
-    expect_list(&list, 0);
-    for (int i = 0; i <= 10; ++i) {
-        Layout fading = arrange(&list, i/10.0, FALSE);
-        assert(fading.list.bottom < fading.control[MORE].top);
+    // A list that fades while the view changes never gains rows, even when it opened and closed
+    // during the animation, and it stays above the footer.
+    for (int closed = 0; closed <= 10; ++closed) for (int first = 0; first <= 80; first += 40) {
+        open_models(100, 0);
+        scroll(&list, first, 1);
+        int height = height_of(arrange(&list, closed/10.0, FALSE).list);
+        expect_list(&list, 0, closed/10.0);
+        expect_list(&list, 0, 1); // closing twice changes nothing
+        for (int i = 0; i <= 10; ++i) {
+            Layout fading = arrange(&list, i/10.0, FALSE);
+            assert(i >= closed ? height_of(fading.list) == height : fading.list.bottom < fading.control[MORE].top);
+        }
     }
 
     // A refresh keeps the place, and a shorter list pulls it back.
@@ -86,7 +85,7 @@ int main(void) {
     assert(list.first == 3);
 
     // Keys skip disabled rows and stop at either end.
-    expect_list(&list, MORE);
+    expect_list(&list, MORE, 0);
     assert(receive(&list, SHOW_COMMANDS, (Row[]){ { STOP, ITEM_DISABLED, 0 }, { CONFIG, ITEM_GROUP, 5 }, { EXIT, 0, 12 },
                    { STOP_EXIT, ITEM_DISABLED, 17 } }, 4, L"Stop\0Config\0Exit\0Both") == OPENED);
     assert(start_item(&list) == 1 && next_item(&list, -1, 1) == 1 && next_item(&list, -1, -1) == 2);

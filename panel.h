@@ -621,7 +621,7 @@ static int control(HWND hwnd) {
 static void open_list(int kind) {
     int was = panel.list.open;
     if (was && control(GetFocus()) >= ROW) SetFocus(panel.button[was]);
-    expect_list(&panel.list, kind);
+    expect_list(&panel.list, kind, now(VIEW));
     if (kind) PostMessageW(icon.hWnd, ACTION_MSG, kind == MODELS ? SHOW_MODELS : SHOW_COMMANDS, 0);
     else animate(LIST, 0, 110);
     place();
