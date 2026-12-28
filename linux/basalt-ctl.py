@@ -26,6 +26,9 @@ START_WAIT_S = 90.0
 WAKE_WAIT_S = 30.0
 STOP_WAIT_S = 5.0
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_CONFIG_BYTES = 1 * 1024 * 1024
+MAX_MODELS = 128
+MAX_ALIAS_LEN = 160
 GIB = 1073741824.0
 
 # Result codes matching contract.blood / server.blood
@@ -208,8 +211,12 @@ def parse_config_text(text: str) -> dict[str, Any]:
 def read_config(root: Path) -> dict[str, Any]:
     path = config_path_for(root)
     try:
-        return parse_config_text(path.read_text(encoding="utf-8"))
-    except OSError:
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_CONFIG_BYTES + 1)
+        if len(raw) > MAX_CONFIG_BYTES:
+            return {}
+        return parse_config_text(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError):
         return {}
 
 
@@ -227,10 +234,10 @@ def model_aliases_from_config(cfg: dict[str, Any]) -> list[str]:
     if not isinstance(models, list):
         return []
     aliases: list[str] = []
-    for entry in models:
+    for entry in models[:MAX_MODELS]:
         if isinstance(entry, dict):
             alias = entry.get("alias")
-            if isinstance(alias, str) and alias:
+            if isinstance(alias, str) and 0 < len(alias) <= MAX_ALIAS_LEN:
                 aliases.append(alias)
     return aliases
 
@@ -274,7 +281,7 @@ def parse_models_response(text: str) -> tuple[int, list[dict[str, Any]]]:
     if not isinstance(parsed, dict):
         return REFUSED, []
     rows = parsed.get("data")
-    if not isinstance(rows, list) or not rows:
+    if not isinstance(rows, list) or not rows or len(rows) > MAX_MODELS:
         return REFUSED, []
     valid: list[dict[str, Any]] = []
     for row in rows:
@@ -285,7 +292,8 @@ def parse_models_response(text: str) -> tuple[int, list[dict[str, Any]]]:
         status = row.get("status")
         if not isinstance(status, dict) or not isinstance(status.get("value"), str):
             return REFUSED, []
-        if not isinstance(row.get("id"), str):
+        model_id = row.get("id")
+        if not isinstance(model_id, str) or len(model_id) > MAX_ALIAS_LEN:
             return REFUSED, []
         valid.append(row)
     return OK, valid

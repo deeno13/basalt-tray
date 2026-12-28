@@ -117,16 +117,18 @@ jobs:
 
       - name: Verify Omarchy manifest, QML hygiene, and BasaltModel.js
         run: |
+          node --test linux/tests/test_basalt_model.mjs
           node --input-type=module - <<'JS'
           import fs from "node:fs";
           import path from "node:path";
-          import vm from "node:vm";
 
           const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
           if (manifest.schemaVersion !== 1) throw new Error("schemaVersion must be 1");
           if (!manifest.id || manifest.id.startsWith("omarchy.")) throw new Error("invalid plugin id");
           const entry = manifest.entryPoints?.barWidget;
           if (!entry || !fs.existsSync(entry)) throw new Error(`missing entryPoint: ${entry}`);
+          if (!fs.existsSync("linux/omarchy/i18n/en.json")) throw new Error("missing i18n/en.json");
+          JSON.parse(fs.readFileSync("linux/omarchy/i18n/en.json", "utf8"));
 
           for (const file of fs.readdirSync("linux/omarchy").filter(f => f.endsWith(".qml"))) {
             const p = path.join("linux/omarchy", file);
@@ -138,13 +140,7 @@ jobs:
               const stripped = src.replace(/Commons\.Color\./g, "");
               if (/(^|[^.\w])Color\./.test(stripped)) throw new Error(`${p}: bare Color.* breaks Qt 6.12`);
             }
+            if (/\bCornerRectangle\b/.test(src)) throw new Error(`${p}: CornerRectangle is not a qs.Ui type`);
+            if (/\bCommons\.Color\.cyan\b/.test(src)) throw new Error(`${p}: Commons.Color.cyan is not defined in Color.qml`);
           }
-
-          const modelSrc = fs.readFileSync("linux/omarchy/BasaltModel.js", "utf8").replace(/^\.pragma library\s*/m, "");
-          const ctx = vm.createContext({});
-          vm.runInContext(modelSrc, ctx);
-          const cfg = ctx.parseConfig('{ // comment\n "server": {"port": 9123}, "models": [{"alias": "A"}] }');
-          if (cfg.port !== 9123 || cfg.models[0] !== "A") throw new Error("BasaltModel.parseConfig failed");
-          const m = ctx.parseModelsResponse('{"data":[{"id":"A","owned_by":"basalt","status":{"value":"loaded"}}]}');
-          if (!m.ok || m.loaded !== "A") throw new Error("BasaltModel.parseModelsResponse failed");
           JS

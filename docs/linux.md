@@ -55,7 +55,7 @@ python3 -m unittest -v linux/tests/test_basalt_ctl.py
 - **Right-click** (or middle-click) to open the Basalt Web UI (`http://127.0.0.1:<port>/`).
 - **Simple / Advanced view:** Toggling inside the panel is remembered across `omarchy-shell` restarts in `${XDG_CONFIG_HOME:-~/.config}/basalt-tray/config.json` (unless `defaultView` is pinned to `simple` or `advanced` in `shell.json`).
 - **Keyboard inside the panel:** `m` toggles the model list, `j`/`k` or `Up`/`Down` moves through items, `Enter`/`Space` activates, `s`/`1` switches to Simple view, `a`/`2` switches to Advanced view, `w` opens Web UI, `r` refreshes, and `Esc` closes the open drawer or panel.
-- **IPC toggle:** `omarchy-shell shell toggle io.github.deeno13.basalt-tray`
+- **IPC toggle:** `omarchy-shell io.github.deeno13.basalt-tray toggle`
 
 ### Widget Settings (`~/.config/omarchy/shell.json`)
 

@@ -5,7 +5,7 @@ import qs.Commons as Commons
 import "BasaltModel.js" as Model
 
 // Lazy-loaded popout body for Basalt Tray. Matches Omarchy's native panel
-// rhythm (PanelHero, ButtonGroup, CornerRectangle cards, PanelKeyCatcher)
+// rhythm (PanelHero, ButtonGroup, BorderSurface/card surfaces, PanelKeyCatcher)
 // while preserving Basalt Tray's Simple/Advanced telemetry, hexagonal memory
 // meters, model switcher, folder setup, and safe local server controls.
 Item {
@@ -18,8 +18,10 @@ Item {
   property bool folderEditorOpen: false
   property int listCursor: -1
 
+  readonly property var strings: host.strings
   readonly property color fg: Commons.Color.popups.text
   readonly property color muted: Util.alpha(fg, 0.58)
+  readonly property color secondaryAccent: Commons.Color.warning
   readonly property color cardFill: Style.normalFill
   readonly property color cardBorder: Style.normalBorderColor
   readonly property string monoFont: Style.font.family
@@ -30,42 +32,58 @@ Item {
   readonly property var figs: host.figures
 
   readonly property var modelRows: {
+    var _lang = Commons.I18n.language
+    var _cat = strings ? strings.strings : null
+    void _lang
+    void _cat
     var rows = []
     var list = host.configModels || []
     for (var i = 0; i < list.length; i++) {
-      rows.push({ kind: "model", alias: list[i], label: list[i], checked: list[i] === host.loadedModel })
+      rows.push({
+        kind: "model",
+        alias: list[i],
+        label: Model.sanitizePlainText(list[i], Model.MAX_ALIAS_LEN),
+        checked: list[i] === host.loadedModel
+      })
     }
     if (list.length === 0) {
       rows.push({
         kind: "empty",
         alias: "",
-        label: host.configExists ? "No models in basalt_config.json" : "Basalt folder not found",
+        label: host.configExists ? tr("modelList.emptyConfig") : tr("modelList.missingFolder"),
         disabled: true
       })
-      rows.push({ kind: "folder", alias: "", label: "Choose Basalt folder…" })
+      rows.push({ kind: "folder", alias: "", label: tr("action.chooseFolder") })
       if (host.configExists) {
-        rows.push({ kind: "config", alias: "", label: "Open config" })
+        rows.push({ kind: "config", alias: "", label: tr("action.openConfig") })
       }
     }
     if (isLoaded) {
-      rows.push({ kind: "unload", alias: host.loadedModel, label: "Unload model", divider: true })
+      rows.push({ kind: "unload", alias: host.loadedModel, label: tr("modelList.unload"), divider: true })
     }
     return rows
   }
 
   readonly property var moreRows: {
-    var rows = [
-      { kind: isRunning ? "stop" : "start", label: isRunning ? "Stop server" : "Start server", disabled: busy },
-      { kind: "config", label: "Open config", divider: true },
-      { kind: "logs", label: "Open logs folder" },
-      { kind: "folder", label: "Choose Basalt folder…", disabled: busy },
-      { kind: "refresh", label: "Refresh now", divider: true }
+    var _lang = Commons.I18n.language
+    var _cat = strings ? strings.strings : null
+    void _lang
+    void _cat
+    return [
+      { kind: isRunning ? "stop" : "start", label: isRunning ? tr("action.stopServer") : tr("action.startServer"), disabled: busy },
+      { kind: "config", label: tr("action.openConfig"), divider: true },
+      { kind: "logs", label: tr("action.openLogs") },
+      { kind: "folder", label: tr("action.chooseFolder"), disabled: busy },
+      { kind: "refresh", label: tr("action.refreshNow"), divider: true }
     ]
-    return rows
   }
 
   implicitWidth: Style.space(388)
   implicitHeight: mainCol.implicitHeight
+
+  function tr(key) {
+    return strings ? strings.t(key) : key
+  }
 
   function resetDrawers() {
     modelListOpen = false
@@ -193,8 +211,11 @@ Item {
     // --- Header: Basalt hero + Simple / Advanced switch --------------------
     PanelHero {
       width: parent.width
-      title: "Basalt Tray"
-      meta: content.host.phase.toUpperCase() + " · 127.0.0.1:" + content.host.port
+      title: content.tr("panel.title")
+      meta: Model.sanitizePlainText(
+        Model.phaseLabel(content.host.phase, content.tr).toUpperCase() + " · 127.0.0.1:" + content.host.port,
+        120
+      )
       foreground: content.fg
       fontFamily: content.monoFont
       iconComponent: Component {
@@ -207,8 +228,8 @@ Item {
       trailingControl: Component {
         ButtonGroup {
           options: [
-            { value: "simple", label: "Simple" },
-            { value: "advanced", label: "Advanced" }
+            { value: "simple", label: content.tr("view.simple") },
+            { value: "advanced", label: content.tr("view.advanced") }
           ]
           value: content.host.advancedView ? "advanced" : "simple"
           foreground: content.fg
@@ -225,10 +246,10 @@ Item {
     }
 
     // --- Dismissible error banner -----------------------------------------
-    CornerRectangle {
+    Rectangle {
       visible: content.host.errorBanner !== ""
       width: parent.width
-      implicitHeight: errRow.implicitHeight + Style.space(14)
+      implicitHeight: visible ? errRow.implicitHeight + Style.space(14) : 0
       radius: Style.cornerRadius
       color: Util.alpha(Commons.Color.urgent, 0.14)
       border.color: Util.alpha(Commons.Color.urgent, 0.55)
@@ -264,7 +285,7 @@ Item {
     }
 
     // --- Inline Basalt folder editor (fallback when no GUI picker exists) -
-    CornerRectangle {
+    Rectangle {
       visible: content.folderEditorOpen
       width: parent.width
       implicitHeight: visible ? folderCol.implicitHeight + Style.space(20) : 0
@@ -283,7 +304,7 @@ Item {
 
         Text {
           textFormat: Text.PlainText
-          text: "Basalt installation folder"
+          text: content.tr("folder.label")
           color: content.muted
           font.family: content.monoFont
           font.pixelSize: Style.font.bodySmall
@@ -308,7 +329,7 @@ Item {
 
           Button {
             width: (parent.width - Style.space(8)) / 2
-            text: "Save folder"
+            text: content.tr("folder.save")
             bordered: true
             foreground: content.fg
             accent: Commons.Color.accent
@@ -319,7 +340,7 @@ Item {
 
           Button {
             width: (parent.width - Style.space(8)) / 2
-            text: "Cancel"
+            text: content.tr("folder.cancel")
             bordered: true
             foreground: content.fg
             accent: Commons.Color.accent
@@ -347,7 +368,7 @@ Item {
         Commons.Color.accent
       )
 
-      Behavior on color { ColorAnimation { duration: Style.duration(80) } }
+      Behavior on color { ColorAnimation { duration: Style.duration(80); easing.type: Easing.OutCubic } }
 
       Row {
         anchors.fill: parent
@@ -369,7 +390,8 @@ Item {
             content.host.phase,
             content.host.loadedModel,
             content.host.pendingCommand,
-            content.host.pendingTarget
+            content.host.pendingTarget,
+            content.tr
           )
           color: content.fg
           font.family: content.monoFont
@@ -388,7 +410,7 @@ Item {
           id: promptHint
           visible: !content.busy && !content.isLoaded
           textFormat: Text.PlainText
-          text: content.needsFolder ? "Choose folder" : "Load model"
+          text: content.needsFolder ? content.tr("selector.chooseFolder") : content.tr("selector.loadModel")
           color: Commons.Color.accent
           font.family: content.monoFont
           font.pixelSize: Style.font.bodySmall
@@ -440,8 +462,8 @@ Item {
             NumberAnimation {
               from: -busySegment.width
               to: modelSelector.width
-              duration: 1400
-              easing.type: Easing.InOutQuad
+              duration: Style.duration(1400)
+              easing.type: Easing.Linear
             }
           }
         }
@@ -458,7 +480,7 @@ Item {
     }
 
     // --- Inline expandable model list -------------------------------------
-    CornerRectangle {
+    Rectangle {
       visible: content.modelListOpen
       width: parent.width
       implicitHeight: visible ? modelListCol.implicitHeight + Style.space(8) : 0
@@ -492,7 +514,7 @@ Item {
 
             PopupMenuRow {
               width: parent.width
-              text: modelData.kind === "unload" ? ("⏏  " + modelData.label) : modelData.label
+              text: modelData.kind === "unload" ? ("\u{F01EA}  " + modelData.label) : modelData.label
               checked: !!modelData.checked
               highlighted: content.listCursor === index
               enabled: !modelData.disabled
@@ -505,7 +527,7 @@ Item {
     }
 
     // --- Throughput card (Decode & Prefill + optional Advanced charts) ----
-    CornerRectangle {
+    Rectangle {
       width: parent.width
       implicitHeight: throughputCol.implicitHeight + Style.space(22)
       radius: Style.cornerRadius
@@ -532,7 +554,9 @@ Item {
 
             Text {
               textFormat: Text.PlainText
-              text: (content.figs.decode >= 0 && content.figs.decodeLast) ? "Last decode" : "Decode"
+              text: (content.figs.decode >= 0 && content.figs.decodeLast)
+                ? content.tr("metric.lastDecode")
+                : content.tr("metric.decode")
               color: content.muted
               font.family: content.monoFont
               font.pixelSize: Style.font.bodySmall
@@ -542,7 +566,7 @@ Item {
               spacing: Style.space(5)
               Text {
                 textFormat: Text.PlainText
-                text: Model.formatRate(content.figs.decode)
+                text: Model.formatRate(content.figs.decode, Commons.I18n.formatNumber)
                 color: content.figs.decode >= 0 ? content.fg : content.muted
                 font.family: content.monoFont
                 font.pixelSize: Style.font.display
@@ -575,7 +599,9 @@ Item {
 
             Text {
               textFormat: Text.PlainText
-              text: (content.figs.prefill >= 0 && content.figs.prefillLast) ? "Last prefill" : "Prefill"
+              text: (content.figs.prefill >= 0 && content.figs.prefillLast)
+                ? content.tr("metric.lastPrefill")
+                : content.tr("metric.prefill")
               color: content.muted
               font.family: content.monoFont
               font.pixelSize: Style.font.bodySmall
@@ -585,7 +611,7 @@ Item {
               spacing: Style.space(5)
               Text {
                 textFormat: Text.PlainText
-                text: Model.formatRate(content.figs.prefill)
+                text: Model.formatRate(content.figs.prefill, Commons.I18n.formatNumber)
                 color: content.figs.prefill >= 0 ? content.fg : content.muted
                 font.family: content.monoFont
                 font.pixelSize: Style.font.display
@@ -606,7 +632,7 @@ Item {
               width: parent.width
               height: Style.space(34)
               seriesA: content.host.prefillHistory
-              colorA: Commons.Color.cyan
+              colorA: content.secondaryAccent
               fillA: true
             }
           }
@@ -615,7 +641,7 @@ Item {
     }
 
     // --- Memory card (Hexagonal VRAM & RAM meters) ------------------------
-    CornerRectangle {
+    Rectangle {
       width: parent.width
       implicitHeight: memoryRow.implicitHeight + Style.space(22)
       radius: Style.cornerRadius
@@ -633,6 +659,7 @@ Item {
 
         HexMemoryMeter {
           width: (parent.width - Style.space(14)) / 2
+          strings: content.strings
           title: "VRAM"
           usedGib: content.figs.vramUsed
           totalGib: content.figs.vramTotal
@@ -644,10 +671,11 @@ Item {
 
         HexMemoryMeter {
           width: (parent.width - Style.space(14)) / 2
+          strings: content.strings
           title: "RAM"
           usedGib: content.figs.ramUsed
           totalGib: content.figs.ramTotal
-          fillColor: Commons.Color.cyan
+          fillColor: content.secondaryAccent
           textColor: content.fg
           mutedColor: content.muted
           fontFamily: content.monoFont
@@ -656,7 +684,7 @@ Item {
     }
 
     // --- Advanced: GPU & CPU rolling utilization chart --------------------
-    CornerRectangle {
+    Rectangle {
       visible: content.host.advancedView
       width: parent.width
       implicitHeight: visible ? loadCol.implicitHeight + Style.space(20) : 0
@@ -694,7 +722,7 @@ Item {
             }
             Text {
               textFormat: Text.PlainText
-              text: content.figs.gpu >= 0 ? (Math.round(content.figs.gpu) + "%") : "—"
+              text: content.figs.gpu >= 0 ? (Commons.I18n.formatNumber(Math.round(content.figs.gpu), 0) + "%") : "—"
               color: content.fg
               font.family: content.monoFont
               font.pixelSize: Style.font.subtitle
@@ -708,7 +736,7 @@ Item {
             Rectangle {
               width: Style.space(7); height: Style.space(7); radius: width / 2
               anchors.verticalCenter: parent.verticalCenter
-              color: Commons.Color.cyan
+              color: content.secondaryAccent
             }
             Text {
               textFormat: Text.PlainText
@@ -720,7 +748,7 @@ Item {
             }
             Text {
               textFormat: Text.PlainText
-              text: content.figs.cpu >= 0 ? (Math.round(content.figs.cpu) + "%") : "—"
+              text: content.figs.cpu >= 0 ? (Commons.I18n.formatNumber(Math.round(content.figs.cpu), 0) + "%") : "—"
               color: content.fg
               font.family: content.monoFont
               font.pixelSize: Style.font.subtitle
@@ -736,7 +764,7 @@ Item {
           seriesA: content.host.gpuHistory
           seriesB: content.host.cpuHistory
           colorA: Commons.Color.accent
-          colorB: Commons.Color.cyan
+          colorB: content.secondaryAccent
           fillA: true
           showGrid: true
           fixedMax: 100
@@ -745,7 +773,7 @@ Item {
     }
 
     // --- Advanced: 6-stat telemetry grid ----------------------------------
-    CornerRectangle {
+    Rectangle {
       visible: content.host.advancedView
       width: parent.width
       implicitHeight: visible ? statsGrid.implicitHeight + Style.space(20) : 0
@@ -770,10 +798,10 @@ Item {
         Column {
           width: statsGrid.cellWidth
           spacing: Style.space(2)
-          Text { textFormat: Text.PlainText; text: "GPU temp"; color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
+          Text { textFormat: Text.PlainText; text: content.tr("metric.gpuTemp"); color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
           Text {
             textFormat: Text.PlainText
-            text: content.figs.temperature >= 0 ? (Math.round(content.figs.temperature) + " °C") : "—"
+            text: content.figs.temperature >= 0 ? (Commons.I18n.formatNumber(Math.round(content.figs.temperature), 0) + " °C") : "—"
             color: content.figs.temperature >= 0 ? content.fg : content.muted
             font.family: content.monoFont; font.pixelSize: Style.font.subtitle; font.bold: true
           }
@@ -783,13 +811,13 @@ Item {
         Column {
           width: statsGrid.cellWidth
           spacing: Style.space(2)
-          Text { textFormat: Text.PlainText; text: "GPU power"; color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
+          Text { textFormat: Text.PlainText; text: content.tr("metric.gpuPower"); color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
           Text {
             textFormat: Text.PlainText
             text: content.figs.watts >= 0
               ? (content.figs.wattsCap > 0
-                ? (Math.round(content.figs.watts) + "/" + Math.round(content.figs.wattsCap) + " W")
-                : (Math.round(content.figs.watts) + " W"))
+                ? (Commons.I18n.formatNumber(Math.round(content.figs.watts), 0) + "/" + Commons.I18n.formatNumber(Math.round(content.figs.wattsCap), 0) + " W")
+                : (Commons.I18n.formatNumber(Math.round(content.figs.watts), 0) + " W"))
               : "—"
             color: content.figs.watts >= 0 ? content.fg : content.muted
             font.family: content.monoFont; font.pixelSize: Style.font.subtitle; font.bold: true
@@ -801,10 +829,10 @@ Item {
         Column {
           width: statsGrid.cellWidth
           spacing: Style.space(2)
-          Text { textFormat: Text.PlainText; text: "Queued"; color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
+          Text { textFormat: Text.PlainText; text: content.tr("metric.queued"); color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
           Text {
             textFormat: Text.PlainText
-            text: Model.formatAmount(content.figs.queued)
+            text: Model.formatAmount(content.figs.queued, Commons.I18n.formatNumber)
             color: content.figs.queued >= 0 ? content.fg : content.muted
             font.family: content.monoFont; font.pixelSize: Style.font.subtitle; font.bold: true
           }
@@ -814,13 +842,13 @@ Item {
         Column {
           width: statsGrid.cellWidth
           spacing: Style.space(2)
-          Text { textFormat: Text.PlainText; text: "Context"; color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
+          Text { textFormat: Text.PlainText; text: content.tr("metric.context"); color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
           Text {
             textFormat: Text.PlainText
             text: content.figs.context >= 0
               ? (content.figs.contextCap > 0
-                ? (Model.formatAmount(content.figs.context) + "/" + Model.formatAmount(content.figs.contextCap))
-                : Model.formatAmount(content.figs.context))
+                ? (Model.formatAmount(content.figs.context, Commons.I18n.formatNumber) + "/" + Model.formatAmount(content.figs.contextCap, Commons.I18n.formatNumber))
+                : Model.formatAmount(content.figs.context, Commons.I18n.formatNumber))
               : "—"
             color: content.figs.context >= 0 ? content.fg : content.muted
             font.family: content.monoFont; font.pixelSize: Style.font.subtitle; font.bold: true
@@ -832,10 +860,10 @@ Item {
         Column {
           width: statsGrid.cellWidth
           spacing: Style.space(2)
-          Text { textFormat: Text.PlainText; text: "Cache reuse"; color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
+          Text { textFormat: Text.PlainText; text: content.tr("metric.cacheReuse"); color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
           Text {
             textFormat: Text.PlainText
-            text: content.figs.reuse >= 0 ? (Math.round(content.figs.reuse) + "%") : "—"
+            text: content.figs.reuse >= 0 ? (Commons.I18n.formatNumber(Math.round(content.figs.reuse), 0) + "%") : "—"
             color: content.figs.reuse >= 0 ? content.fg : content.muted
             font.family: content.monoFont; font.pixelSize: Style.font.subtitle; font.bold: true
           }
@@ -845,10 +873,10 @@ Item {
         Column {
           width: statsGrid.cellWidth
           spacing: Style.space(2)
-          Text { textFormat: Text.PlainText; text: "Requests"; color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
+          Text { textFormat: Text.PlainText; text: content.tr("metric.requests"); color: content.muted; font.family: content.monoFont; font.pixelSize: Style.font.caption }
           Text {
             textFormat: Text.PlainText
-            text: Model.formatAmount(content.figs.requests)
+            text: Model.formatAmount(content.figs.requests, Commons.I18n.formatNumber)
             color: content.figs.requests >= 0 ? content.fg : content.muted
             font.family: content.monoFont; font.pixelSize: Style.font.subtitle; font.bold: true
           }
@@ -857,7 +885,7 @@ Item {
     }
 
     // --- Inline More menu drawer ------------------------------------------
-    CornerRectangle {
+    Rectangle {
       visible: content.moreMenuOpen
       width: parent.width
       implicitHeight: visible ? moreListCol.implicitHeight + Style.space(8) : 0
@@ -909,7 +937,7 @@ Item {
 
       Button {
         width: (parent.width - moreBtn.width - Style.space(16)) / 2
-        text: "Web UI"
+        text: content.tr("action.webUi")
         bordered: true
         foreground: content.fg
         accent: Commons.Color.accent
@@ -923,7 +951,7 @@ Item {
 
       Button {
         width: (parent.width - moreBtn.width - Style.space(16)) / 2
-        text: content.isRunning ? "Stop" : "Start"
+        text: content.isRunning ? content.tr("action.stop") : content.tr("action.start")
         bordered: true
         enabled: !content.busy
         opacity: enabled ? 1.0 : 0.55
@@ -941,7 +969,7 @@ Item {
       PanelActionButton {
         id: moreBtn
         iconText: "⋯"
-        tooltipText: "More actions"
+        tooltipText: content.tr("action.more")
         bordered: true
         outlined: content.moreMenuOpen
         size: Style.spacing.controlHeight + Style.space(4)

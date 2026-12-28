@@ -8,6 +8,7 @@ import "BasaltModel.js" as Model
 Column {
   id: root
 
+  property var strings: null
   property string title: "VRAM"
   property real usedGib: -1
   property real totalGib: -1
@@ -37,7 +38,7 @@ Column {
 
     Text {
       textFormat: Text.PlainText
-      text: root.known ? (Math.round(root.ratio * 100) + "%") : "—"
+      text: root.known ? (Commons.I18n.formatNumber(Math.round(root.ratio * 100), 0) + "%") : "—"
       color: root.known ? root.textColor : root.mutedColor
       font.family: root.fontFamily
       font.pixelSize: Style.font.subtitle
@@ -104,8 +105,10 @@ Column {
     textFormat: Text.PlainText
     width: parent.width
     text: root.known
-      ? (Model.formatGib(root.usedGib) + " of " + Model.formatGib(root.totalGib) + " GiB")
-      : "No reading"
+      ? (root.strings ? root.strings.t("metric.memoryOf") : "%1 of %2 GiB")
+          .arg(Model.formatGib(root.usedGib, Commons.I18n.formatNumber))
+          .arg(Model.formatGib(root.totalGib, Commons.I18n.formatNumber))
+      : (root.strings ? root.strings.t("metric.noReading") : "No reading")
     color: root.mutedColor
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption

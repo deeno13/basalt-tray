@@ -29,6 +29,13 @@ Panel {
   readonly property int barSize: bar ? bar.barSize : Style.bar.sizeHorizontal
   readonly property string barFontFamily: bar ? bar.fontFamily : Style.font.family
 
+  // Live-reloading translations following Setup > Region > Language
+  Commons.Translations {
+    id: i18n
+    directory: Qt.resolvedUrl("i18n")
+  }
+  readonly property alias strings: i18n
+
   // Inline shell.json widget settings
   readonly property string installRootSetting: String(setting("installRoot", "") || "").trim()
   readonly property int pollIntervalMs: Math.max(1, Math.min(30, Number(setting("pollIntervalSec", 3)) || 3)) * 1000
@@ -82,13 +89,28 @@ Panel {
     return Util.alpha(root.barForeground, 0.42)
   }
 
-  readonly property string liveTooltip: Model.tooltipText(
-    phase, loadedModel, pendingCommand, pendingTarget, figures
-  )
+  readonly property string liveTooltip: {
+    // Touch reactive i18n properties so language switches update tooltips live.
+    var _lang = Commons.I18n.language
+    var _catalog = i18n.strings
+    void _lang
+    void _catalog
+    return Model.tooltipText(
+      phase,
+      loadedModel,
+      pendingCommand,
+      pendingTarget,
+      figures,
+      function(key) { return i18n.t(key) },
+      Commons.I18n.formatNumber
+    )
+  }
 
   readonly property string compactBarLabel: {
     if (vertical) return ""
-    return Model.barLabel(barDisplaySetting, phase, figures)
+    var _lang = Commons.I18n.language
+    void _lang
+    return Model.barLabel(barDisplaySetting, phase, figures, Commons.I18n.formatNumber)
   }
 
   readonly property bool pollingAllowed: {
@@ -156,7 +178,15 @@ Panel {
         figures = Model.blankFigures("")
         return
       }
-      var m = Model.parseModelsResponse(req.responseText)
+      var body = String(req.responseText || "")
+      if (body.length > Model.MAX_RESPONSE_CHARS) {
+        _pollInFlight = false
+        phase = "unavailable"
+        loadedModel = ""
+        figures = Model.blankFigures("")
+        return
+      }
+      var m = Model.parseModelsResponse(body)
       if (!m.ok) {
         _pollInFlight = false
         phase = "unavailable"
@@ -178,8 +208,9 @@ Panel {
     req.onreadystatechange = function() {
       if (req.readyState !== XMLHttpRequest.DONE) return
       _pollInFlight = false
-      var nextFigs = (req.status === 200)
-        ? Model.parseMetrics(req.responseText, loadedName)
+      var body = String(req.responseText || "")
+      var nextFigs = (req.status === 200 && body.length <= Model.MAX_RESPONSE_CHARS)
+        ? Model.parseMetrics(body, loadedName)
         : Model.blankFigures(loadedName)
       figures = nextFigs
       decodeHistory = Model.pushSample(decodeHistory, nextFigs.ok ? nextFigs.decode : -1)
@@ -210,7 +241,7 @@ Panel {
 
   function pickBasaltFolder() {
     if (installRootSetting !== "") {
-      errorBanner = "Basalt folder is pinned in shell.json (installRoot). Clear it there to pick a folder from the panel."
+      errorBanner = i18n.t("folder.pinnedError")
       return
     }
     if (folderPickerRunner.running) return
@@ -282,16 +313,27 @@ Panel {
     id: configProbe
     stdout: StdioCollector {
       onStreamFinished: {
+        var raw = String(text || "")
+        if (raw.length > Model.MAX_CONFIG_CHARS) return
         try {
-          var info = JSON.parse(String(text || ""))
+          var info = JSON.parse(raw)
           if (info && typeof info === "object") {
-            if (typeof info.root === "string") root.resolvedRoot = info.root
-            if (typeof info.rootSource === "string") root.rootSource = info.rootSource
-            if (typeof info.configPath === "string") root.configPath = info.configPath
+            if (typeof info.root === "string") root.resolvedRoot = info.root.slice(0, 4096)
+            if (typeof info.rootSource === "string") root.rootSource = info.rootSource.slice(0, 32)
+            if (typeof info.configPath === "string") root.configPath = info.configPath.slice(0, 4096)
             root.configExists = !!info.configExists
             root.engineExists = !!info.engineExists
-            if (typeof info.port === "number" && info.port > 0) root.port = info.port
-            if (Array.isArray(info.models)) root.configModels = info.models
+            if (typeof info.port === "number" && info.port >= 1 && info.port <= 65535) root.port = Math.floor(info.port)
+            if (Array.isArray(info.models)) {
+              var bounded = []
+              var cap = Math.min(info.models.length, Model.MAX_MODELS)
+              for (var i = 0; i < cap; i++) {
+                if (typeof info.models[i] === "string" && info.models[i].length > 0 && info.models[i].length <= Model.MAX_ALIAS_LEN) {
+                  bounded.push(info.models[i])
+                }
+              }
+              root.configModels = bounded
+            }
             if (!root._viewInitialized && root.defaultViewSetting === "auto" && info.hasSavedView) {
               root.advancedView = !!info.advanced
               root._viewInitialized = true
@@ -307,19 +349,19 @@ Panel {
     id: actionRunner
     property string _output: ""
     stdout: StdioCollector {
-      onStreamFinished: actionRunner._output = String(text || "")
+      onStreamFinished: actionRunner._output = String(text || "").slice(0, 8192)
     }
     onExited: function(exitCode) {
       var msg = ""
       try {
         var parsed = JSON.parse(actionRunner._output || "{}")
-        if (parsed && typeof parsed.message === "string") msg = parsed.message
+        if (parsed && typeof parsed.message === "string") msg = Model.sanitizePlainText(parsed.message)
       } catch (e) {}
       actionRunner._output = ""
       root.pendingCommand = ""
       root.pendingTarget = ""
       if (exitCode !== 0) {
-        root.errorBanner = msg || "Basalt did not complete the request. Check config and logs."
+        root.errorBanner = msg || root.strings.t("error.requestFailed")
       }
       root.pollNow()
     }
@@ -330,7 +372,7 @@ Panel {
     id: folderPickerRunner
     property string _output: ""
     stdout: StdioCollector {
-      onStreamFinished: folderPickerRunner._output = String(text || "")
+      onStreamFinished: folderPickerRunner._output = String(text || "").slice(0, 8192)
     }
     onExited: function(exitCode) {
       root._pickingFolder = false
@@ -342,11 +384,11 @@ Panel {
         return
       }
       if (payload.status === "selected") {
-        if (payload.warning) root.errorBanner = payload.warning
+        if (payload.warning) root.errorBanner = Model.sanitizePlainText(payload.warning)
         root.refreshConfig()
         root.pollNow()
       } else if (payload.status === "error" && payload.message) {
-        root.errorBanner = payload.message
+        root.errorBanner = Model.sanitizePlainText(payload.message)
       }
     }
   }
@@ -356,7 +398,7 @@ Panel {
     id: folderSaveRunner
     property string _output: ""
     stdout: StdioCollector {
-      onStreamFinished: folderSaveRunner._output = String(text || "")
+      onStreamFinished: folderSaveRunner._output = String(text || "").slice(0, 8192)
     }
     onExited: function(exitCode) {
       var payload = {}
@@ -364,11 +406,11 @@ Panel {
       folderSaveRunner._output = ""
       if (exitCode === 0 && payload.status === "selected") {
         if (popup.loadedContent) popup.loadedContent.folderEditorOpen = false
-        if (payload.warning) root.errorBanner = payload.warning
+        if (payload.warning) root.errorBanner = Model.sanitizePlainText(payload.warning)
         root.refreshConfig()
         root.pollNow()
       } else {
-        root.errorBanner = payload.message || "Could not save Basalt folder."
+        root.errorBanner = Model.sanitizePlainText(payload.message) || root.strings.t("error.saveFolderFailed")
       }
     }
   }
@@ -427,8 +469,8 @@ Panel {
     yielding: root._pickingFolder
     popoutSwitching: root.popoutSwitching
     popoutSwitchClosing: root.popoutSwitchClosing
-    contentWidth: Style.space(388)
-    contentHeight: loadedContentHeight > 0 ? loadedContentHeight : Style.space(340)
+    contentWidth: popup.fittedContentWidth(Style.space(388))
+    contentHeight: popup.fittedContentHeight(popup.loadedContentHeight > 0 ? popup.loadedContentHeight : Style.space(340))
     focusTarget: loadedContent ? loadedContent.focusCatcher : null
 
     content: Component {

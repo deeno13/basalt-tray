@@ -226,6 +226,24 @@ class ConfigAndTelemetryTests(unittest.TestCase):
         self.assertIsNone(figs["prefill"])
         self.assertEqual(figs["decode"], 9.5)
 
+    def test_config_and_models_bounds(self):
+        cfg = {
+            "models": [{"alias": f"m-{i}"} for i in range(ctl.MAX_MODELS + 25)]
+            + [{"alias": "x" * (ctl.MAX_ALIAS_LEN + 1)}]
+        }
+        aliases = ctl.model_aliases_from_config(cfg)
+        self.assertEqual(len(aliases), ctl.MAX_MODELS)
+
+        too_many = json.dumps({
+            "data": [row(f"m-{i}", "unloaded") for i in range(ctl.MAX_MODELS + 1)]
+        })
+        self.assertEqual(ctl.parse_models_response(too_many)[0], ctl.REFUSED)
+
+        too_long = json.dumps({
+            "data": [row("a" * (ctl.MAX_ALIAS_LEN + 1), "loaded")]
+        })
+        self.assertEqual(ctl.parse_models_response(too_long)[0], ctl.REFUSED)
+
 
 class ProcAndCmdlineVerificationTests(unittest.TestCase):
     def test_proc_net_tcp_parsing_v4_and_v6(self):

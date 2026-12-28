@@ -1,12 +1,75 @@
 .pragma library
 
-// Pure telemetry, config, and formatting logic for the Omarchy Basalt Tray
-// plugin. Mirrors server.blood and state.blood so Windows and Linux show
+// Pure telemetry, config, safety, and formatting logic for the Omarchy Basalt
+// Tray plugin. Mirrors server.blood and state.blood so Windows and Linux show
 // identical readings and state transitions.
 
 var GIB = 1073741824.0
 var DEFAULT_PORT = 8080
 var HISTORY_LIMIT = 41
+
+// Bounds for untrusted local HTTP/file/IPC inputs.
+var MAX_RESPONSE_CHARS = 4 * 1024 * 1024
+var MAX_CONFIG_CHARS = 1 * 1024 * 1024
+var MAX_MODELS = 128
+var MAX_GPUS = 32
+var MAX_REQUESTS = 1000
+var MAX_ALIAS_LEN = 160
+var MAX_ERROR_LEN = 320
+
+var DEFAULT_STRINGS = {
+  "phase.checking": "Checking",
+  "phase.stopped": "Stopped",
+  "phase.unavailable": "Unavailable",
+  "phase.idle": "Idle",
+  "phase.loaded": "Loaded",
+  "status.loadingModel": "Loading %1",
+  "status.loadingGeneric": "Loading model...",
+  "status.unloading": "Unloading model...",
+  "status.starting": "Starting server...",
+  "status.stopping": "Stopping server...",
+  "status.checking": "Checking server...",
+  "status.stopped": "Server stopped",
+  "status.unavailable": "Server unavailable",
+  "status.idle": "Idle (no model loaded)",
+  "status.loaded": "Loaded: %1",
+  "selector.noModel": "No model loaded",
+  "tooltip.base": "Basalt | %1",
+  "tooltip.metrics": "%1 | VRAM %2/%3 GiB | RAM %4/%5 GiB | %6 tok/s"
+}
+
+function tr(translateFn, key) {
+  if (typeof translateFn === "function") {
+    var val = translateFn(key)
+    if (typeof val === "string" && val.length > 0 && val !== key) return val
+  }
+  return DEFAULT_STRINGS[key] !== undefined ? DEFAULT_STRINGS[key] : key
+}
+
+function formatTemplate(template, args) {
+  var out = String(template || "")
+  for (var i = 0; i < args.length; i++) {
+    out = out.split("%" + (i + 1)).join(String(args[i]))
+  }
+  return out
+}
+
+// Neutralize control characters and markup-shaped text before passing dynamic
+// strings to any Omarchy-owned component (tooltips, menu rows, headers).
+// Inserting a zero-width space after "<" breaks Qt's Text.AutoText / rich-text
+// tag detection (e.g. `<img src="...">`, `<b>`) without escaping visible text
+// into `&lt;` inside Text.PlainText sinks.
+function sanitizePlainText(value, maxLen) {
+  var limit = (typeof maxLen === "number" && maxLen > 0) ? Math.floor(maxLen) : MAX_ERROR_LEN
+  var s = String(value === undefined || value === null ? "" : value)
+  s = s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
+  s = s.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim()
+  if (s.length > limit) {
+    s = s.slice(0, Math.max(1, limit - 1)) + "…"
+  }
+  s = s.replace(/</g, "<\u200B")
+  return s
+}
 
 function stripJsonComments(text) {
   var s = String(text || "")
@@ -39,7 +102,9 @@ function stripJsonComments(text) {
 }
 
 function parseConfig(text) {
-  if (!text || !String(text).trim()) return { port: DEFAULT_PORT, models: [] }
+  if (typeof text !== "string" || !text.trim() || text.length > MAX_CONFIG_CHARS) {
+    return { port: DEFAULT_PORT, models: [] }
+  }
   try {
     var cfg = JSON.parse(stripJsonComments(text))
     if (!cfg || typeof cfg !== "object") return { port: DEFAULT_PORT, models: [] }
@@ -50,9 +115,10 @@ function parseConfig(text) {
     }
     var models = []
     if (Array.isArray(cfg.models)) {
-      for (var i = 0; i < cfg.models.length; i++) {
+      var cap = Math.min(cfg.models.length, MAX_MODELS)
+      for (var i = 0; i < cap; i++) {
         var entry = cfg.models[i]
-        if (entry && typeof entry === "object" && typeof entry.alias === "string" && entry.alias.length > 0) {
+        if (entry && typeof entry === "object" && typeof entry.alias === "string" && entry.alias.length > 0 && entry.alias.length <= MAX_ALIAS_LEN) {
           models.push(entry.alias)
         }
       }
@@ -64,9 +130,12 @@ function parseConfig(text) {
 }
 
 function parseModelsResponse(text) {
+  if (typeof text !== "string" || text.length === 0 || text.length > MAX_RESPONSE_CHARS) {
+    return { ok: false, loaded: "", loading: false }
+  }
   try {
-    var parsed = JSON.parse(String(text || ""))
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.data) || parsed.data.length === 0) {
+    var parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.data) || parsed.data.length === 0 || parsed.data.length > MAX_MODELS) {
       return { ok: false, loaded: "", loading: false }
     }
     var loaded = ""
@@ -76,7 +145,7 @@ function parseModelsResponse(text) {
       if (!row || typeof row !== "object" || row.owned_by !== "basalt") {
         return { ok: false, loaded: "", loading: false }
       }
-      if (!row.status || typeof row.status.value !== "string" || typeof row.id !== "string") {
+      if (!row.status || typeof row.status.value !== "string" || typeof row.id !== "string" || row.id.length > MAX_ALIAS_LEN) {
         return { ok: false, loaded: "", loading: false }
       }
       if (row.status.value === "loaded" && !loaded) loaded = row.id
@@ -122,8 +191,11 @@ function uintVal(v) {
 }
 
 function parseMetrics(text, loadedName) {
+  if (typeof text !== "string" || text.length === 0 || text.length > MAX_RESPONSE_CHARS) {
+    return blankFigures(loadedName)
+  }
   try {
-    var data = JSON.parse(String(text || ""))
+    var data = JSON.parse(text)
     if (!data || typeof data !== "object" || !data.live || !data.hardware || !Array.isArray(data.hardware.gpus)) {
       return blankFigures(loadedName)
     }
@@ -138,7 +210,8 @@ function parseMetrics(text, loadedName) {
     var watts = -1
     var wattsCap = -1
 
-    for (var i = 0; i < gpus.length; i++) {
+    var gpuCount = Math.min(gpus.length, MAX_GPUS)
+    for (var i = 0; i < gpuCount; i++) {
       var g = gpus[i]
       if (!g || typeof g !== "object") continue
       var mu = uintVal(g.mem_used)
@@ -157,11 +230,12 @@ function parseMetrics(text, loadedName) {
     }
 
     var reqs = Array.isArray(data.requests) ? data.requests : []
+    var reqCount = Math.min(reqs.length, MAX_REQUESTS)
     var liveDecode = numVal(live.tok_s)
     var decode = liveDecode > 0 ? liveDecode : -1
     var decodeLast = decode < 0
     if (decodeLast) {
-      for (var d = 0; d < reqs.length; d++) {
+      for (var d = 0; d < reqCount; d++) {
         var dr = reqs[d]
         var dv = dr ? numVal(dr.decode_tok_s) : -1
         if (dv > 0) {
@@ -175,7 +249,7 @@ function parseMetrics(text, loadedName) {
     var prefill = livePrefill > 0 ? livePrefill : -1
     var prefillLast = prefill < 0
     if (prefillLast) {
-      for (var p = 0; p < reqs.length; p++) {
+      for (var p = 0; p < reqCount; p++) {
         var pr = reqs[p]
         if (!pr) continue
         var ms = numVal(pr.prompt_ms)
@@ -229,64 +303,92 @@ function pushSample(arr, value) {
   return next
 }
 
-function formatRate(v) {
+function fmtNum(v, decimals, numberFmtFn) {
+  if (typeof numberFmtFn === "function") return numberFmtFn(v, decimals)
+  return decimals === undefined ? String(v) : Number(v).toFixed(decimals)
+}
+
+function formatRate(v, numberFmtFn) {
   if (v === undefined || v === null || v < 0) return "—"
-  return v >= 1000 ? Math.round(v).toString() : v.toFixed(1)
+  return v >= 1000 ? fmtNum(Math.round(v), 0, numberFmtFn) : fmtNum(v, 1, numberFmtFn)
 }
 
-function formatGib(v) {
+function formatGib(v, numberFmtFn) {
   if (v === undefined || v === null || v < 0) return "—"
-  return v.toFixed(1)
+  return fmtNum(v, 1, numberFmtFn)
 }
 
-function formatAmount(v) {
+function formatAmount(v, numberFmtFn) {
   if (v === undefined || v === null || v < 0) return "—"
-  if (v >= 1000000) return (v / 1000000).toFixed(1) + "M"
-  if (v >= 10000) return Math.round(v / 1000).toString() + "K"
-  if (v >= 1000) return (v / 1000).toFixed(1) + "K"
-  return Math.round(v).toString()
+  if (v >= 1000000) return fmtNum(v / 1000000, 1, numberFmtFn) + "M"
+  if (v >= 10000) return fmtNum(Math.round(v / 1000), 0, numberFmtFn) + "K"
+  if (v >= 1000) return fmtNum(v / 1000, 1, numberFmtFn) + "K"
+  return fmtNum(Math.round(v), 0, numberFmtFn)
 }
 
-function statusDisplay(phase, loadedModel, pendingCmd, pendingTarget) {
-  if (pendingCmd === "load") return pendingTarget ? ("Loading " + pendingTarget) : "Loading model..."
-  if (pendingCmd === "unload") return "Unloading model..."
-  if (pendingCmd === "start") return "Starting server..."
-  if (pendingCmd === "stop") return "Stopping server..."
-  if (phase === "checking") return "Checking server..."
-  if (phase === "stopped") return "Server stopped"
-  if (phase === "unavailable") return "Server unavailable"
-  if (phase === "idle") return "Idle (no model loaded)"
-  if (phase === "loaded") return "Loaded: " + loadedModel
-  return "Server stopped"
+function phaseLabel(phase, translateFn) {
+  var key = "phase." + String(phase || "stopped")
+  return tr(translateFn, key)
 }
 
-function selectorHeadline(phase, loadedModel, pendingCmd, pendingTarget) {
-  if (pendingCmd === "load") return pendingTarget ? ("Loading " + pendingTarget) : "Loading model..."
-  if (pendingCmd) return statusDisplay(phase, loadedModel, pendingCmd, pendingTarget)
-  if (phase === "loaded") return loadedModel
-  if (phase === "idle") return "No model loaded"
-  return statusDisplay(phase, loadedModel, "", "")
+function statusDisplay(phase, loadedModel, pendingCmd, pendingTarget, translateFn) {
+  if (pendingCmd === "load") {
+    var cleanTarget = sanitizePlainText(pendingTarget, MAX_ALIAS_LEN)
+    return cleanTarget
+      ? formatTemplate(tr(translateFn, "status.loadingModel"), [cleanTarget])
+      : tr(translateFn, "status.loadingGeneric")
+  }
+  if (pendingCmd === "unload") return tr(translateFn, "status.unloading")
+  if (pendingCmd === "start") return tr(translateFn, "status.starting")
+  if (pendingCmd === "stop") return tr(translateFn, "status.stopping")
+  if (phase === "checking") return tr(translateFn, "status.checking")
+  if (phase === "stopped") return tr(translateFn, "status.stopped")
+  if (phase === "unavailable") return tr(translateFn, "status.unavailable")
+  if (phase === "idle") return tr(translateFn, "status.idle")
+  if (phase === "loaded") {
+    return formatTemplate(tr(translateFn, "status.loaded"), [sanitizePlainText(loadedModel, MAX_ALIAS_LEN)])
+  }
+  return tr(translateFn, "status.stopped")
 }
 
-function tooltipText(phase, loadedModel, pendingCmd, pendingTarget, figures) {
-  var base = "Basalt | " + statusDisplay(phase, loadedModel, pendingCmd, pendingTarget)
-  if (!figures || !figures.ok) return base
-  return base
-    + " | VRAM " + formatGib(figures.vramUsed) + "/" + formatGib(figures.vramTotal) + " GiB"
-    + " | RAM " + formatGib(figures.ramUsed) + "/" + formatGib(figures.ramTotal) + " GiB"
-    + " | " + formatRate(figures.decode) + " tok/s"
+function selectorHeadline(phase, loadedModel, pendingCmd, pendingTarget, translateFn) {
+  if (pendingCmd === "load") {
+    var cleanTarget = sanitizePlainText(pendingTarget, MAX_ALIAS_LEN)
+    return cleanTarget
+      ? formatTemplate(tr(translateFn, "status.loadingModel"), [cleanTarget])
+      : tr(translateFn, "status.loadingGeneric")
+  }
+  if (pendingCmd) return statusDisplay(phase, loadedModel, pendingCmd, pendingTarget, translateFn)
+  if (phase === "loaded") return sanitizePlainText(loadedModel, MAX_ALIAS_LEN)
+  if (phase === "idle") return tr(translateFn, "selector.noModel")
+  return statusDisplay(phase, loadedModel, "", "", translateFn)
 }
 
-function barLabel(barDisplay, phase, figures) {
+function tooltipText(phase, loadedModel, pendingCmd, pendingTarget, figures, translateFn, numberFmtFn) {
+  var status = statusDisplay(phase, loadedModel, pendingCmd, pendingTarget, translateFn)
+  var base = formatTemplate(tr(translateFn, "tooltip.base"), [status])
+  if (!figures || !figures.ok) return sanitizePlainText(base, MAX_ERROR_LEN)
+  var full = formatTemplate(tr(translateFn, "tooltip.metrics"), [
+    base,
+    formatGib(figures.vramUsed, numberFmtFn),
+    formatGib(figures.vramTotal, numberFmtFn),
+    formatGib(figures.ramUsed, numberFmtFn),
+    formatGib(figures.ramTotal, numberFmtFn),
+    formatRate(figures.decode, numberFmtFn)
+  ])
+  return sanitizePlainText(full, MAX_ERROR_LEN)
+}
+
+function barLabel(barDisplay, phase, figures, numberFmtFn) {
   if (barDisplay === "rate") {
     if (phase === "loaded" && figures && figures.ok && figures.decode >= 0) {
-      return formatRate(figures.decode) + " t/s"
+      return formatRate(figures.decode, numberFmtFn) + " t/s"
     }
     return ""
   }
   if (barDisplay === "vram") {
     if (figures && figures.ok && figures.vramUsed >= 0 && figures.vramTotal > 0) {
-      return Math.round(Math.min(1, figures.vramUsed / figures.vramTotal) * 100) + "%"
+      return fmtNum(Math.round(Math.min(1, figures.vramUsed / figures.vramTotal) * 100), 0, numberFmtFn) + "%"
     }
     return ""
   }

@@ -10,7 +10,7 @@ Canvas {
   property var seriesA: []
   property var seriesB: []
   property color colorA: Commons.Color.accent
-  property color colorB: Commons.Color.cyan
+  property color colorB: Commons.Color.warning
   property color gridColor: Util.alpha(Commons.Color.popups.text, 0.1)
   property bool fillA: true
   property bool showGrid: false
