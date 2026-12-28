@@ -196,11 +196,11 @@ test "the model list checks the loaded alias and offers to unload it" {
 }
 
 test "the More list offers what the server state allows" {
-    let rest = "8 2 Open config\n9 0 Open logs folder\n11 0 Choose Basalt folder...\n12 0 Start with Windows\n10 2 Exit tray, keep server"
-    assert listed(command_items(State { phase: .Stopped }, false)) == "2 0 Start server\n$rest"
-    assert listed(command_items(State { phase: .Unavailable }, false)) == "2 0 Start server\n$rest\n6 0 Stop server and exit"
-    assert listed(command_items(State { phase: .Idle }, false)) == "3 0 Stop server\n$rest\n6 0 Stop server and exit"
-    let checked = "8 2 Open config\n9 0 Open logs folder\n11 0 Choose Basalt folder...\n12 8 Start with Windows\n10 2 Exit tray, keep server"
+    let common = "8 2 Open config\n9 0 Open logs folder\n11 0 Choose Basalt folder...\n12 0 Start with Windows"
+    assert listed(command_items(State { phase: .Stopped }, false)) == "2 0 Start server\n$common\n10 2 Exit"
+    assert listed(command_items(State { phase: .Unavailable }, false)) == "2 0 Start server\n$common\n10 2 Exit tray, keep server\n6 0 Stop server and exit"
+    assert listed(command_items(State { phase: .Idle }, false)) == "3 0 Stop server\n$common\n10 2 Exit tray, keep server\n6 0 Stop server and exit"
+    let checked = "8 2 Open config\n9 0 Open logs folder\n11 0 Choose Basalt folder...\n12 8 Start with Windows\n10 2 Exit"
     assert listed(command_items(State { phase: .Stopped }, true)) == "2 0 Start server\n$checked"
 }
 
