@@ -9,9 +9,9 @@ Canvas {
 
   property var seriesA: []
   property var seriesB: []
-  property color colorA: Commons.Color.accent
-  property color colorB: Commons.Color.warning
-  property color gridColor: Util.alpha(Commons.Color.popups.text, 0.1)
+  property color colorA: "#ff7a3d"
+  property color colorB: "#c2cad0"
+  property color gridColor: Util.alpha(Commons.Color.popups.text, 0.09)
   property bool fillA: true
   property bool showGrid: false
   property real fixedMax: 0  // 0 = auto-scale from series values
@@ -39,7 +39,7 @@ Canvas {
 
       if (shouldFill) {
         var grad = ctx.createLinearGradient(0, 0, 0, height)
-        grad.addColorStop(0, Qt.rgba(strokeColor.r, strokeColor.g, strokeColor.b, 0.36))
+        grad.addColorStop(0, Qt.rgba(strokeColor.r, strokeColor.g, strokeColor.b, 0.40))
         grad.addColorStop(1, Qt.rgba(strokeColor.r, strokeColor.g, strokeColor.b, 0.0))
         ctx.beginPath()
         ctx.moveTo(seg[0].x, height)
@@ -54,7 +54,7 @@ Canvas {
       ctx.moveTo(seg[0].x, seg[0].y)
       for (var j = 1; j < seg.length; j++) ctx.lineTo(seg[j].x, seg[j].y)
       ctx.strokeStyle = strokeColor
-      ctx.lineWidth = Math.max(1.4, Style.spaceReal(1.6))
+      ctx.lineWidth = Math.max(1.5, Style.spaceReal(1.7))
       ctx.lineCap = "round"
       ctx.lineJoin = "round"
       ctx.stroke()
@@ -87,7 +87,6 @@ Canvas {
         ctx.fillRect(0, gy, width, 1)
       }
     } else {
-      // Subtle baseline
       ctx.fillStyle = gridColor
       ctx.fillRect(0, height - 1, width, 1)
     }

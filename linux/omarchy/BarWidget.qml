@@ -29,12 +29,38 @@ Panel {
   readonly property int barSize: bar ? bar.barSize : Style.bar.sizeHorizontal
   readonly property string barFontFamily: bar ? bar.fontFamily : Style.font.family
 
-  // Live-reloading translations following Setup > Region > Language
+  // Live-reloading translations following Setup > Region > Language.
+  // Every lookup passes an embedded English fallback from BasaltModel.js so raw
+  // i18n keys can never surface on screen even mid-reload or after a git update.
   Commons.Translations {
     id: i18n
     directory: Qt.resolvedUrl("i18n")
   }
   readonly property alias strings: i18n
+  readonly property var i18nMap: i18n.strings
+
+  function t(key) {
+    var fallback = Model.defaultString(key)
+    // Read reactive map so bindings re-evaluate when the catalog loads or swaps.
+    var map = root.i18nMap
+    if (map && typeof map[key] === "string" && map[key].length > 0) return map[key]
+    return i18n.t(key, fallback)
+  }
+
+  // Signature Basalt semantic palette calibrated to dark vs light Omarchy
+  // surfaces so status and telemetry stay unmistakable on every theme
+  // (including monochrome themes) while panel chrome follows Omarchy natively.
+  readonly property bool lightBar: (Commons.Color.bar.background.r * 0.299
+    + Commons.Color.bar.background.g * 0.587
+    + Commons.Color.bar.background.b * 0.114) > 0.5
+  readonly property bool lightPopup: (Commons.Color.popups.background.r * 0.299
+    + Commons.Color.popups.background.g * 0.587
+    + Commons.Color.popups.background.b * 0.114) > 0.5
+
+  readonly property color emberColor: lightPopup ? "#b23c14" : "#ff7a3d"
+  readonly property color steelColor: lightPopup ? "#495c6f" : "#c2cad0"
+  readonly property color onlineColor: lightPopup ? "#586f14" : "#a3b84b"
+  readonly property color busyColor: lightPopup ? "#935f08" : "#e9c341"
 
   // Inline shell.json widget settings
   readonly property string installRootSetting: String(setting("installRoot", "") || "").trim()
@@ -76,32 +102,31 @@ Panel {
   }
 
   readonly property color statusColor: {
-    if (pendingCommand !== "") return Commons.Color.warning
-    if (phase === "loaded") return Commons.Color.accent
-    if (phase === "idle") return Commons.Color.warning
+    if (pendingCommand !== "") return busyColor
+    if (phase === "loaded") return onlineColor
+    if (phase === "idle") return emberColor
     return Commons.Color.muted
   }
 
   readonly property color barEmblemTopColor: {
-    if (pendingCommand !== "") return Commons.Color.warning
-    if (phase === "loaded") return Commons.Color.accent
-    if (phase === "idle") return Commons.Color.warning
-    return Util.alpha(root.barForeground, 0.42)
+    if (pendingCommand !== "") return lightBar ? "#935f08" : "#e9c341"
+    if (phase === "loaded") return lightBar ? "#586f14" : "#a3b84b"
+    if (phase === "idle") return lightBar ? "#b23c14" : "#ff7a3d"
+    return Util.alpha(root.barForeground, 0.38)
   }
 
   readonly property string liveTooltip: {
-    // Touch reactive i18n properties so language switches update tooltips live.
     var _lang = Commons.I18n.language
-    var _catalog = i18n.strings
+    var _map = root.i18nMap
     void _lang
-    void _catalog
+    void _map
     return Model.tooltipText(
       phase,
       loadedModel,
       pendingCommand,
       pendingTarget,
       figures,
-      function(key) { return i18n.t(key) },
+      function(key) { return root.t(key) },
       Commons.I18n.formatNumber
     )
   }
@@ -213,8 +238,14 @@ Panel {
         ? Model.parseMetrics(body, loadedName)
         : Model.blankFigures(loadedName)
       figures = nextFigs
-      decodeHistory = Model.pushSample(decodeHistory, nextFigs.ok ? nextFigs.decode : -1)
-      prefillHistory = Model.pushSample(prefillHistory, nextFigs.ok ? nextFigs.prefill : -1)
+      decodeHistory = Model.pushSample(
+        decodeHistory,
+        Model.liveSpeedSample(nextFigs, nextFigs.decode, nextFigs.decodeLast)
+      )
+      prefillHistory = Model.pushSample(
+        prefillHistory,
+        Model.liveSpeedSample(nextFigs, nextFigs.prefill, nextFigs.prefillLast)
+      )
       gpuHistory = Model.pushSample(gpuHistory, nextFigs.ok ? nextFigs.gpu : -1)
       cpuHistory = Model.pushSample(cpuHistory, nextFigs.ok ? nextFigs.cpu : -1)
     }
@@ -241,7 +272,7 @@ Panel {
 
   function pickBasaltFolder() {
     if (installRootSetting !== "") {
-      errorBanner = i18n.t("folder.pinnedError")
+      errorBanner = root.t("folder.pinnedError")
       return
     }
     if (folderPickerRunner.running) return
@@ -280,6 +311,9 @@ Panel {
   }
   onOpenedChanged: {
     if (opened) {
+      if (Object.keys(i18n.strings || {}).length === 0 && i18n.englishFile) {
+        i18n.englishFile.reread()
+      }
       refreshConfig()
       pollNow()
     } else if (popup.loadedContent) {
@@ -361,7 +395,7 @@ Panel {
       root.pendingCommand = ""
       root.pendingTarget = ""
       if (exitCode !== 0) {
-        root.errorBanner = msg || root.strings.t("error.requestFailed")
+        root.errorBanner = msg || root.t("error.requestFailed")
       }
       root.pollNow()
     }
@@ -410,7 +444,7 @@ Panel {
         root.refreshConfig()
         root.pollNow()
       } else {
-        root.errorBanner = Model.sanitizePlainText(payload.message) || root.strings.t("error.saveFolderFailed")
+        root.errorBanner = Model.sanitizePlainText(payload.message) || root.t("error.saveFolderFailed")
       }
     }
   }
@@ -469,8 +503,8 @@ Panel {
     yielding: root._pickingFolder
     popoutSwitching: root.popoutSwitching
     popoutSwitchClosing: root.popoutSwitchClosing
-    contentWidth: popup.fittedContentWidth(Style.space(388))
-    contentHeight: popup.fittedContentHeight(popup.loadedContentHeight > 0 ? popup.loadedContentHeight : Style.space(340))
+    contentWidth: popup.fittedContentWidth(Style.space(400))
+    contentHeight: popup.fittedContentHeight(popup.loadedContentHeight > 0 ? popup.loadedContentHeight : Style.space(360))
     focusTarget: loadedContent ? loadedContent.focusCatcher : null
 
     content: Component {

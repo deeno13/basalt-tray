@@ -8,21 +8,21 @@ import "BasaltModel.js" as Model
 Column {
   id: root
 
-  property var strings: null
+  property var host: null
   property string title: "VRAM"
   property real usedGib: -1
   property real totalGib: -1
-  property color fillColor: Commons.Color.accent
-  property color emptyColor: Util.alpha(Commons.Color.popups.text, 0.14)
+  property color fillColor: "#ff7a3d"
+  property color emptyColor: Util.alpha(Commons.Color.popups.text, 0.13)
   property color textColor: Commons.Color.popups.text
-  property color mutedColor: Util.alpha(Commons.Color.popups.text, 0.58)
+  property color mutedColor: Util.alpha(Commons.Color.popups.text, 0.56)
   property string fontFamily: Style.font.family
 
   readonly property bool known: usedGib >= 0 && totalGib > 0
   readonly property real ratio: known ? Math.max(0, Math.min(1, usedGib / totalGib)) : 0
   readonly property int filledCells: Math.round(52 * ratio)
 
-  spacing: Style.space(5)
+  spacing: Style.space(6)
 
   Row {
     width: parent.width
@@ -34,6 +34,7 @@ Column {
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
       width: parent.width * 0.55
+      anchors.verticalCenter: parent.verticalCenter
     }
 
     Text {
@@ -41,17 +42,18 @@ Column {
       text: root.known ? (Commons.I18n.formatNumber(Math.round(root.ratio * 100), 0) + "%") : "—"
       color: root.known ? root.textColor : root.mutedColor
       font.family: root.fontFamily
-      font.pixelSize: Style.font.subtitle
+      font.pixelSize: Style.font.title
       font.bold: true
       horizontalAlignment: Text.AlignRight
       width: parent.width * 0.45
+      anchors.verticalCenter: parent.verticalCenter
     }
   }
 
   Canvas {
     id: hexCanvas
     width: parent.width
-    height: Style.space(48)
+    height: Style.space(52)
     antialiasing: true
 
     property int filled: root.filledCells
@@ -71,9 +73,8 @@ Column {
 
       var cols = 13
       var rows = 4
-      // Compute radius to fill available width cleanly with half-column stagger
-      var dx = width / (cols + 0.55)
-      var radius = Math.min(dx / 1.98, height / (rows * 1.72 + 0.55))
+      var dx = width / (cols + 0.52)
+      var radius = Math.min(dx / 1.96, height / (rows * 1.72 + 0.5))
       var dy = radius * 1.66
       var gridW = (cols - 1) * dx + dx * 0.5 + radius * 1.732
       var gridH = (rows - 1) * dy + radius * 2.0
@@ -104,14 +105,19 @@ Column {
   Text {
     textFormat: Text.PlainText
     width: parent.width
-    text: root.known
-      ? (root.strings ? root.strings.t("metric.memoryOf") : "%1 of %2 GiB")
-          .arg(Model.formatGib(root.usedGib, Commons.I18n.formatNumber))
-          .arg(Model.formatGib(root.totalGib, Commons.I18n.formatNumber))
-      : (root.strings ? root.strings.t("metric.noReading") : "No reading")
+    text: {
+      var _lang = Commons.I18n.language
+      void _lang
+      var trFn = root.host ? function(k) { return root.host.t(k) } : null
+      if (!root.known) return Model.tr(trFn, "metric.noReading")
+      return Model.formatTemplate(Model.tr(trFn, "metric.memoryOf"), [
+        Model.formatGib(root.usedGib, Commons.I18n.formatNumber),
+        Model.formatGib(root.totalGib, Commons.I18n.formatNumber)
+      ])
+    }
     color: root.mutedColor
     font.family: root.fontFamily
-    font.pixelSize: Style.font.caption
+    font.pixelSize: Style.font.bodySmall
     elide: Text.ElideRight
   }
 }

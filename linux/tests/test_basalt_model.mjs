@@ -18,6 +18,19 @@ const Model = loadModel();
 const en = JSON.parse(fs.readFileSync(I18N_EN_PATH, "utf8"));
 const translateEn = (k) => en[k] ?? k;
 
+test("DEFAULT_STRINGS covers every key in i18n/en.json so raw keys can never render", () => {
+  for (const [key, value] of Object.entries(en)) {
+    assert.equal(
+      Model.defaultString(key),
+      value,
+      `missing or mismatched embedded fallback for i18n key "${key}"`,
+    );
+    // Even if a broken/empty translator returns the raw key, Model.tr must fall back to English.
+    assert.equal(Model.tr((k) => k, key), value);
+    assert.equal(Model.tr(() => "", key), value);
+  }
+});
+
 test("parseConfig strips // comments, enforces bounds, and preserves URLs", () => {
   const raw = `{
     // header comment
@@ -62,10 +75,16 @@ test("parseModelsResponse validates ownership and bounds", () => {
   assert.equal(tooLong.ok, false);
 });
 
+test("liveSpeedSample plots 0 for an answering idle server and live value when active", () => {
+  assert.equal(Model.liveSpeedSample({ ok: false }, 42, false), -1);
+  assert.equal(Model.liveSpeedSample({ ok: true }, -1, true), 0);
+  assert.equal(Model.liveSpeedSample({ ok: true }, 42.5, true), 0);
+  assert.equal(Model.liveSpeedSample({ ok: true }, 42.5, false), 42.5);
+});
+
 test("sanitizePlainText neutralizes markup-shaped input and strips control chars", () => {
   const payload = '<img src="https://example.invalid/tracker">\n<b>evil</b>\u0007';
   const clean = Model.sanitizePlainText(payload, 200);
-  // No raw HTML/rich-text tag sequence `<tag` survives for Text.AutoText sinks.
   assert.equal(/<[A-Za-z!/]/.test(clean), false);
   assert.equal(/[\x00-\x1f\x7f]/.test(clean), false);
   assert.ok(clean.includes("example.invalid/tracker"));

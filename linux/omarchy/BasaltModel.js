@@ -1,8 +1,8 @@
 .pragma library
 
-// Pure telemetry, config, safety, and formatting logic for the Omarchy Basalt
-// Tray plugin. Mirrors server.blood and state.blood so Windows and Linux show
-// identical readings and state transitions.
+// Pure telemetry, config, safety, i18n fallback, and formatting logic for the
+// Omarchy Basalt Tray plugin. Mirrors server.blood, state.blood, and panel.h
+// so Windows and Linux show identical readings, polish, and state transitions.
 
 var GIB = 1073741824.0
 var DEFAULT_PORT = 8080
@@ -17,7 +17,13 @@ var MAX_REQUESTS = 1000
 var MAX_ALIAS_LEN = 160
 var MAX_ERROR_LEN = 320
 
+// Complete English fallback table matching linux/omarchy/i18n/en.json.
+// Guarantees raw i18n keys can never render on screen even if a catalog file
+// is mid-reload, replaced during git checkout, or unavailable.
 var DEFAULT_STRINGS = {
+  "panel.title": "Basalt Tray",
+  "view.simple": "Simple",
+  "view.advanced": "Advanced",
   "phase.checking": "Checking",
   "phase.stopped": "Stopped",
   "phase.unavailable": "Unavailable",
@@ -34,24 +40,64 @@ var DEFAULT_STRINGS = {
   "status.idle": "Idle (no model loaded)",
   "status.loaded": "Loaded: %1",
   "selector.noModel": "No model loaded",
+  "selector.chooseFolder": "Choose folder",
+  "selector.loadModel": "Load model",
+  "modelList.emptyConfig": "No models in basalt_config.json",
+  "modelList.missingFolder": "Basalt folder not found",
+  "modelList.unload": "Unload model",
+  "action.startServer": "Start server",
+  "action.stopServer": "Stop server",
+  "action.openConfig": "Open config",
+  "action.openLogs": "Open logs folder",
+  "action.chooseFolder": "Choose Basalt folder…",
+  "action.refreshNow": "Refresh now",
+  "action.webUi": "Web UI",
+  "action.more": "More",
+  "folder.label": "Basalt installation folder",
+  "folder.save": "Save folder",
+  "folder.cancel": "Cancel",
+  "folder.pinnedError": "Basalt folder is pinned in shell.json (installRoot). Clear it there to pick a folder from the panel.",
+  "error.requestFailed": "Basalt did not complete the request. Check config and logs.",
+  "error.saveFolderFailed": "Could not save Basalt folder.",
+  "metric.decode": "Decode",
+  "metric.lastDecode": "Last decode",
+  "metric.prefill": "Prefill",
+  "metric.lastPrefill": "Last prefill",
+  "metric.memoryOf": "%1 of %2 GiB",
+  "metric.noReading": "No reading",
+  "metric.gpuTemp": "GPU temperature",
+  "metric.gpuPower": "GPU power",
+  "metric.powerOf": "%1 of %2 W",
+  "metric.powerSolo": "%1 W",
+  "metric.queued": "Queued",
+  "metric.context": "Context",
+  "metric.contextOf": "%1 of %2",
+  "metric.cacheReuse": "Cache reuse",
+  "metric.requests": "Requests",
   "tooltip.base": "Basalt | %1",
   "tooltip.metrics": "%1 | VRAM %2/%3 GiB | RAM %4/%5 GiB | %6 tok/s"
 }
 
-function tr(translateFn, key) {
-  if (typeof translateFn === "function") {
-    var val = translateFn(key)
-    if (typeof val === "string" && val.length > 0 && val !== key) return val
-  }
-  return DEFAULT_STRINGS[key] !== undefined ? DEFAULT_STRINGS[key] : key
+function defaultString(key) {
+  return DEFAULT_STRINGS[key] !== undefined ? DEFAULT_STRINGS[key] : String(key || "")
 }
 
-function formatTemplate(template, args) {
-  var out = String(template || "")
-  for (var i = 0; i < args.length; i++) {
-    out = out.split("%" + (i + 1)).join(String(args[i]))
+function tr(translateFn, key) {
+  var fallback = defaultString(key)
+  if (typeof translateFn === "function") {
+    var val = translateFn(key, fallback)
+    if (typeof val === "string" && val.length > 0 && val !== key) return val
   }
-  return out
+  return fallback
+}
+
+// Single-pass %1..%9 substitution so inserted text containing %2 is untouched.
+function formatTemplate(template, args) {
+  var list = args || []
+  return String(template || "").replace(/%([1-9])/g, function(token, idxStr) {
+    var idx = Number(idxStr) - 1
+    return idx >= 0 && idx < list.length && list[idx] !== undefined ? String(list[idx]) : token
+  })
 }
 
 // Neutralize control characters and markup-shaped text before passing dynamic
@@ -301,6 +347,14 @@ function pushSample(arr, value) {
   next.push(value >= 0 ? value : -1)
   if (next.length > HISTORY_LIMIT) next = next.slice(next.length - HISTORY_LIMIT)
   return next
+}
+
+// Speed traces show live work only: an answering idle server plots 0 rather
+// than leaving a blank gap, matching panel.h.
+function liveSpeedSample(figs, metricVal, isLast) {
+  if (!figs || !figs.ok) return -1
+  if (metricVal < 0 || isLast) return 0
+  return metricVal
 }
 
 function fmtNum(v, decimals, numberFmtFn) {
