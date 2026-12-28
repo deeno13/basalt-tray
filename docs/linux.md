@@ -9,8 +9,9 @@ The Omarchy plugin runs directly inside `omarchy-shell` (no second Quickshell pr
 ### Dependencies
 
 - Omarchy 4.5 / 4.6+ (`omarchy-shell` / Quickshell)
-- Python 3 (standard library only; used by `linux/basalt-ctl.py` for detached server launch, `/proc` listener verification, and opening files/Web UI)
+- Python 3 (standard library only; used by `linux/basalt-ctl.py` for detached server launch, `/proc` listener verification, XDG preferences, and opening files/Web UI)
 - `xdg-utils` (`xdg-open`, installed by default on Omarchy)
+- Optional: `zenity`, `kdialog`, or `yad` for the native folder picker dialog (falls back cleanly to an inline path input inside the panel if none is installed)
 - A local installation of [Basalt](https://github.com/jesdga95/basalt) or [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada)
 
 ### Install
@@ -18,6 +19,8 @@ The Omarchy plugin runs directly inside `omarchy-shell` (no second Quickshell pr
 ```bash
 omarchy plugin add https://github.com/deeno13/basalt-tray.git --enable
 ```
+
+Enabling the plugin automatically starts it with `omarchy-shell` on every login — no separate autostart unit is needed.
 
 For local development from a checkout:
 
@@ -27,38 +30,52 @@ omarchy-shell shell rescanPlugins
 omarchy plugin enable io.github.deeno13.basalt-tray
 ```
 
-### Validate locally
+### Basalt Folder Auto-Detection & Picker
+
+Basalt Tray resolves your installation folder automatically in order:
+
+1. Widget `installRoot` setting in `~/.config/omarchy/shell.json` (if set)
+2. `BASALT_TRAY_ROOT` environment variable
+3. Saved folder from **More → Choose Basalt folder…** (`${XDG_CONFIG_HOME:-~/.config}/basalt-tray/config.json`)
+4. Auto-detected from `basalt` on `PATH`, then `~/Basalt-Ada`, `~/basalt-ada`, `~/Basalt`, `~/basalt`, `~/.local/share/basalt-ada`, `~/.local/share/basalt`, `/opt/basalt-ada`, `/opt/basalt`, `/usr/local/share/basalt`
+
+When no Basalt folder is found automatically, click the model selector or **More → Choose Basalt folder…** to pick it via your desktop folder dialog (or the built-in inline path field if no dialog tool is installed).
+
+### Validate Locally
 
 ```bash
 omarchy plugin validate .
 qmllint -I "$OMARCHY_PATH/shell" linux/omarchy/*.qml
+python3 -m unittest -v linux/tests/test_basalt_ctl.py
 ```
 
 ### Usage & Shortcuts
 
 - **Left-click** the bar emblem to open the live telemetry & model-switcher panel.
 - **Right-click** (or middle-click) to open the Basalt Web UI (`http://127.0.0.1:<port>/`).
-- **Keyboard inside the panel:** `m` toggles the model list, `j`/`k` or `Up`/`Down` moves through items, `Enter`/`Space` activates, `s`/`1` switches to Simple view, `a`/`2` switches to Advanced view, `w` opens Web UI, `r` refreshes, and `Esc` closes the open list or panel.
+- **Simple / Advanced view:** Toggling inside the panel is remembered across `omarchy-shell` restarts in `${XDG_CONFIG_HOME:-~/.config}/basalt-tray/config.json` (unless `defaultView` is pinned to `simple` or `advanced` in `shell.json`).
+- **Keyboard inside the panel:** `m` toggles the model list, `j`/`k` or `Up`/`Down` moves through items, `Enter`/`Space` activates, `s`/`1` switches to Simple view, `a`/`2` switches to Advanced view, `w` opens Web UI, `r` refreshes, and `Esc` closes the open drawer or panel.
 - **IPC toggle:** `omarchy-shell shell toggle io.github.deeno13.basalt-tray`
 
 ### Widget Settings (`~/.config/omarchy/shell.json`)
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `installRoot` | string | `""` | Absolute path to Basalt/Basalt-Ada (defaults to `BASALT_TRAY_ROOT`, then probes `~/Basalt-Ada`, `~/basalt-ada`, `~/Basalt`, `~/basalt`, `/opt/basalt-ada`, `/opt/basalt`) |
+| `installRoot` | string | `""` | Optional override path (leave blank to auto-detect or pick via **More → Choose Basalt folder…**) |
 | `pollIntervalSec` | integer (`1–30`) | `3` | Telemetry poll interval in seconds |
 | `barDisplay` | `icon` \| `rate` \| `vram` | `icon` | Show emblem only, or pair it with decode `tok/s` or VRAM% on horizontal bars |
-| `defaultView` | `simple` \| `advanced` | `simple` | Initial panel density |
+| `defaultView` | `auto` \| `simple` \| `advanced` | `auto` | Remember last toggled view (`auto`), or always open in a fixed view |
 
 ### Remove
 
 ```bash
 omarchy plugin remove io.github.deeno13.basalt-tray
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/basalt-tray"
 ```
 
 ## Waybar & Other Wayland Bars (Hyprland / Sway / Niri)
 
-See [linux/waybar/README.md](../linux/waybar/README.md) for a drop-in `custom/basalt` Waybar configuration backed by `linux/basalt-ctl.py`.
+See [linux/waybar/README.md](../linux/waybar/README.md) for a drop-in `custom/basalt` Waybar configuration backed by `linux/basalt-ctl.py`. Because Waybar starts with your compositor session, no extra startup daemon is required.
 
 ## Safety & Linux Process Verification
 

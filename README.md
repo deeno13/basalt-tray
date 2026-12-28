@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/deeno13/basalt-tray/releases/latest"><img src="https://img.shields.io/github/v/release/deeno13/basalt-tray?style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/deeno13/basalt-tray/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/deeno13/basalt-tray/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20(Omarchy)-0078D6?style=flat-square" alt="Windows x64 and Linux (Omarchy)">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT License"></a>
 </p>
@@ -22,7 +23,7 @@
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#themes-and-views">Themes &amp; views</a> ·
-  <a href="#configuration">Configuration</a> ·
+  <a href="#trust-and-privacy">Trust &amp; privacy</a> ·
   <a href="#compatibility">Compatibility</a> ·
   <a href="#building-from-source">Build from source</a>
 </p>
@@ -40,13 +41,13 @@ Basalt Tray connects to a separate local installation of Basalt or Basalt-Ada an
 
 - **Live inference telemetry** — Glance at decode and prefill speeds (`tok/s`) alongside hexagonal VRAM and system RAM meters. Expand to **Advanced** for rolling 40-poll charts of decode, prefill, GPU and CPU utilization, plus GPU temperature, power draw against limit, queued requests, KV context usage, cache reuse, and total requests served.
 - **Two-click model switching** — Pick any model alias from your `basalt_config.json` to load, swap, or unload directly from the panel. Loading a model starts the lazy server automatically if it isn't running yet.
-- **Instant Web UI & server control** — Left-click the tray icon to open the Basalt Web UI; right-click for the live panel, server start/stop, config file, logs folder, or exiting the tray without stopping the server.
-- **Native Windows craft** — Drawn locally with Win32 (no browser runtime), automatically follows Windows dark/light themes, per-monitor DPI scaling, keyboard navigation, and Windows reduced-motion settings.
+- **Zero-terminal setup** — Automatically finds your Basalt folder on both Windows and Linux (or pick it via **More → Choose Basalt folder…**). Starts at login automatically when enabled on Omarchy, or via one-click **More → Start with Windows**.
+- **Native desktop craft** — Drawn locally with Win32 (~320 KB, no browser runtime) on Windows and runs natively inside `omarchy-shell` on Omarchy (following every Omarchy theme, transparent bar, font scale, and reduced-motion setting).
 - **Local and cautious** — Talks strictly over `127.0.0.1` and verifies the exact Basalt server process before stopping it.
 
 ### Tray icon states
 
-The top layer of the notification icon reflects your server at a glance (hover for live VRAM, RAM, and decode rate):
+The top layer of the bar/tray emblem reflects your server at a glance (hover for live VRAM, RAM, and decode rate):
 
 | Icon | State | Meaning |
 | :---: | :--- | :--- |
@@ -58,13 +59,18 @@ The top layer of the notification icon reflects your server at a glance (hover f
 
 ### Linux — Omarchy (4.5 / 4.6+)
 
-**Dependencies:** Omarchy 4.5 / 4.6+ (`omarchy-shell`), Python 3 (stdlib only), `xdg-open`, and a local [Basalt](https://github.com/jesdga95/basalt) or [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) installation.
+**Dependencies:** Omarchy 4.5 / 4.6+ (`omarchy-shell`), Python 3 (standard library only), `xdg-open`, and a local [Basalt](https://github.com/jesdga95/basalt) or [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) installation.
 
-```bash
-omarchy plugin add https://github.com/deeno13/basalt-tray.git --enable
-```
-
-Left-click the bar emblem to open the telemetry & model-switcher panel; right-click to open the Basalt Web UI. Configure `installRoot`, `pollIntervalSec`, `barDisplay` (`icon` | `rate` | `vram`), or `defaultView` (`simple` | `advanced`) in your Omarchy widget settings.
+1. **Install and enable:**
+   ```bash
+   omarchy plugin add https://github.com/deeno13/basalt-tray.git --enable
+   ```
+   Enabling the plugin starts it automatically with `omarchy-shell` on every login and polls your server without launching anything until you ask.
+2. **Select your Basalt folder (only if not auto-detected):**
+   - Click the Basalt emblem in the bar and choose **More → Choose Basalt folder…** (uses your desktop folder picker or an inline path input, saved to `~/.config/basalt-tray/config.json`).
+3. **Use from the bar:**
+   - **Left-click** the emblem to open the live panel, switch models, or toggle **Simple** / **Advanced** view.
+   - **Right-click** (or middle-click) to open the Basalt Web UI (`http://127.0.0.1:8080/` by default).
 
 To remove the plugin:
 
@@ -72,85 +78,91 @@ To remove the plugin:
 omarchy plugin remove io.github.deeno13.basalt-tray
 ```
 
-See [docs/linux.md](docs/linux.md) and [linux/waybar/README.md](linux/waybar/README.md) for Waybar integration, local plugin validation, and the cross-distro Linux roadmap.
+See [docs/linux.md](docs/linux.md) and [linux/waybar/README.md](linux/waybar/README.md) for Omarchy widget settings (`barDisplay`, `pollIntervalSec`, `installRoot`, `defaultView`), Waybar integration, and the cross-distro Linux roadmap.
 
 ### Windows
 
 **Prerequisites:** Windows 10/11 x64 and a working local installation of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) (or [Basalt](https://github.com/jesdga95/basalt)).
 
-1. **Get `basalt-tray.exe`** — Download the latest archive from [Releases](https://github.com/deeno13/basalt-tray/releases) (or [build from source](#building-from-source)).
-2. **Launch the tray** — Run `basalt-tray.exe`. Starting the tray only polls your server; it won't launch or load anything until you ask.
-   - By default it looks for `bin\basalt.exe` and `basalt_config.json` under `C:\Basalt-Ada`. If you installed elsewhere, set `BASALT_TRAY_ROOT` (see [Configuration](#configuration)).
-3. **Click the tray icon** — **Left-click** to open the Basalt Web UI (`http://127.0.0.1:8080/` by default), or **right-click** to open the live panel.
+1. **Download** the latest `basalt-tray-v*-windows-x64.zip` from [Releases](https://github.com/deeno13/basalt-tray/releases) and extract it anywhere (or right inside your Basalt folder).
+2. **Run `basalt-tray.exe`.** Starting the tray only checks your server; it never launches or loads anything until you ask.
+   - If your Basalt installation isn't in the same folder, `C:\Basalt-Ada`, or `C:\Basalt`, right-click the tray icon and choose **More → Choose Basalt folder…** to select it once.
+3. **Use from the notification area:**
+   - **Left-click** the tray icon to open the Basalt Web UI (`http://127.0.0.1:8080/` by default).
+   - **Right-click** the tray icon to open the live panel, switch models, or toggle **More → Start with Windows**.
+
+> [!NOTE]
+> **Windows SmartScreen:** Because releases are currently unsigned indie binaries, Windows may show *"Windows protected your PC"* on first launch. Every release starting from `v0.2.0` is built directly from this public repository by GitHub Actions with `SHA256SUMS.txt` and verifiable [build provenance attestations](#trust-and-privacy).
 
 ## Themes and views
 
-Basalt Tray follows your Windows app theme automatically and remembers whether you prefer **Simple** or **Advanced** view.
+Basalt Tray follows your Windows or Omarchy theme automatically and remembers whether you prefer **Simple** or **Advanced** view.
 
 <p align="center">
   <img src="docs/img/themes.png" alt="Basalt Tray in Windows dark mode (Advanced view) and light mode (model switcher open)" width="760">
 </p>
 
-## Configuration
+## Configuration & tips
 
-### Custom install location
-
-If Basalt-Ada (or Basalt) is not installed in `C:\Basalt-Ada`, set `BASALT_TRAY_ROOT` to the absolute installation folder before launching the tray:
-
-```powershell
-$env:BASALT_TRAY_ROOT = 'C:\Program Files\Basalt-Ada'
-.\basalt-tray.exe
-```
-
-If you start the tray automatically at sign-in, set `BASALT_TRAY_ROOT` as a Windows user environment variable so it applies across sessions. Keep your local config and logs outside this repository.
-
-### Port detection & telemetry notes
-
-- **Server port:** Read from `server.port` in `basalt_config.json` on each poll, command, and Web UI launch (falls back to `8080` if missing or unreadable). Connections always use `127.0.0.1`, regardless of the server's bind address.
-- **Rates:** Decode and prefill show live throughput when active, or the most recent usable request labeled **Last** (prefill requires at least 512 new prompt tokens; a dash means no reading yet).
-- **Multi-GPU systems:** VRAM, power, and power limits are summed across GPUs, while utilization and temperature report the highest GPU.
-
-### Start with Windows (optional)
-
-Press `Win + R`, run `shell:startup`, and place a shortcut to `basalt-tray.exe` in the folder that opens.
-
-<details>
-<summary>Alternative: register via Windows Registry (<code>HKCU\...\Run</code>)</summary>
-
-Create a string value named `BasaltAdaTray` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` with its data set to the full path of `basalt-tray.exe` in double quotes. Delete that value to disable automatic startup.
-
-</details>
+- **Basalt folder:** Automatically resolved in order:
+  - **Linux / Omarchy:** Widget `installRoot` setting (if set), `BASALT_TRAY_ROOT`, saved folder from **More → Choose Basalt folder…** (`~/.config/basalt-tray/config.json`), `basalt` on `PATH`, or standard locations (`~/Basalt-Ada`, `~/basalt-ada`, `~/Basalt`, `~/basalt`, `~/.local/share/basalt*`, `/opt/basalt*`).
+  - **Windows:** `BASALT_TRAY_ROOT`, saved folder from **More → Choose Basalt folder…**, the folder containing `basalt-tray.exe`, `C:\Basalt-Ada`, or `C:\Basalt`.
+- **Autostart:** Enabled automatically with `omarchy-shell` on Omarchy; on Windows, toggle **More → Start with Windows**.
+- **Server port:** Automatically read from `server.port` in `basalt_config.json` on each poll, command, and Web UI launch (falls back to `8080` if missing or unreadable).
+- **Rates & multi-GPU:** Decode and prefill show live throughput when active, or the most recent usable request labeled **Last** (prefill requires at least 512 new prompt tokens; a dash means no reading yet). On multi-GPU systems, VRAM, power, and power limits are summed across GPUs, while utilization and temperature report the highest GPU.
 
 ### Keyboard navigation
 
 | Keys | Action |
 | :--- | :--- |
-| `Tab` / Arrow keys | Move focus between controls or list items |
+| `Tab` / Arrow keys (`j`/`k` on Omarchy) | Move focus between controls or list items |
 | `Enter` / `Space` | Activate the focused button or model |
 | `Esc` | Close an open list, then close the panel |
 
-Clicking outside the panel also dismisses it. Turning off **Animation effects** in Windows Settings disables panel motion.
+Clicking outside the panel also dismisses it. Turning off animations in Windows Settings or Omarchy (`omarchy toggle animations`) disables panel motion.
+
+<details>
+<summary>Advanced: override the Basalt folder via environment variable</summary>
+
+For scripts or testing multiple installations, setting `BASALT_TRAY_ROOT` overrides the saved and auto-detected folder for that session:
+
+```powershell
+# Windows
+$env:BASALT_TRAY_ROOT = 'C:\Program Files\Basalt-Ada'
+.\basalt-tray.exe
+```
+
+```bash
+# Linux
+BASALT_TRAY_ROOT="$HOME/Basalt" python3 linux/basalt-ctl.py status
+```
+
+</details>
+
+## Trust and privacy
+
+- **No admin rights, no drivers, no background services:** Runs as a normal user process (or directly inside `omarchy-shell` on Omarchy).
+- **Zero telemetry and strictly local:** Connects only to `127.0.0.1` with proxies and HTTP redirects disabled. It never phones home or sends data off your machine.
+- **Clean removal:** On Omarchy, run `omarchy plugin remove io.github.deeno13.basalt-tray` (and optionally delete `~/.config/basalt-tray`). On Windows, uncheck **More → Start with Windows**, exit the tray, and delete the extracted folder.
+- **Verifiable builds:** Windows release archives include `SHA256SUMS.txt` and GitHub build provenance attestations (`gh attestation verify <archive>.zip -R deeno13/basalt-tray`), or you can compile the executable yourself from this repository.
 
 ## Compatibility
 
 | Engine | Status | Notes |
 | :--- | :--- | :--- |
-| [Basalt-Ada v0.11.0-ada.3](https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.11.0-ada.3) | **Tested** | Verified on Windows x64 |
-| [Basalt v0.11.0](https://github.com/jesdga95/basalt/tree/v0.11.0) | **Unverified** | Matching [HTTP routes](https://github.com/jesdga95/basalt/blob/v0.11.0/serve/handler.py) and [config options](https://github.com/jesdga95/basalt/blob/v0.11.0/docs/configuration/index.md); Windows process detection and shutdown need testing |
-
-> [!NOTE]
-> **Using upstream Basalt on Blackwell (Windows x64)?** Community testing is welcome — if you try Basalt Tray against upstream Basalt, please [open an issue](https://github.com/deeno13/basalt-tray/issues) with what works or needs adjustment.
+| [Basalt-Ada v0.11.0-ada.3](https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.11.0-ada.3) | **Tested** | Verified on Windows x64; Linux helper & `/proc` verification unit-tested |
+| [Basalt v0.11.0](https://github.com/jesdga95/basalt/tree/v0.11.0) | **Unverified** | Matching [HTTP routes](https://github.com/jesdga95/basalt/blob/v0.11.0/serve/handler.py) and [config options](https://github.com/jesdga95/basalt/blob/v0.11.0/docs/configuration/index.md); community testing welcome on Blackwell (Windows & Linux) |
 
 The tray expects the local API and Web UI on the same port without authentication.
 
 <details>
 <summary>How Basalt Tray communicates with the server</summary>
 
-- **Polling:** Every 3 seconds, a background worker requests `GET /v1/models` and (best-effort) `GET /metrics`. Only `data[].status.value == "loaded"` marks an alias active. A second worker runs commands without blocking the UI.
-- **Starting the server:** **Start server** launches `bin\basalt.exe serve --config <absolute config path> --lazy` in your install directory. Server output is logged to `%USERPROFILE%\.cache\basalt\tray-server.log` alongside Basalt's engine logs.
+- **Polling:** Every 3 seconds, polls `GET /v1/models` and (best-effort) `GET /metrics`. Only `data[].status.value == "loaded"` marks an alias active.
+- **Starting the server:** **Start server** launches `bin/basalt serve --config <absolute config path> --lazy` (`bin\basalt.exe` on Windows) in your Basalt folder. Server output is logged to `~/.cache/basalt/tray-server.log` (`%USERPROFILE%\.cache\basalt\tray-server.log` on Windows) alongside Basalt's engine logs.
 - **Loading & unloading:** Sends `POST /v1/load` and `POST /v1/unload` with `{"model":"<alias>"}`. Unloading keeps the listener running.
-- **Stopping the server safely:** Because this Basalt release has no HTTP shutdown route, **Stop server** verifies a matching local Python `-m serve.server` process with your installation's engine and config arguments. It requests unload, sends `POST /pause` with `{"unload":true}`, waits for confirmation, and only then terminates the verified listener. If pause or stop fails, it sends `POST /wake` with `{}` to resume admission; unverified listeners are left untouched.
-- **Preferences & single instance:** Remembers Simple vs. Advanced in `HKCU\Software\BasaltTray\Advanced`, and enforces one tray instance per Windows session.
+- **Stopping the server safely:** Because this Basalt release has no HTTP shutdown route, **Stop server** verifies a matching local Python `-m serve.server` process with your installation's `--engine-bin` and `--config` arguments (via `/proc` on Linux or `GetExtendedTcpTable` + `NtQueryInformationProcess` on Windows). It requests unload, sends `POST /pause` with `{"unload":true}`, waits for confirmation, and only then terminates the verified listener (`SIGTERM` on Linux). If pause or stop fails, it sends `POST /wake` with `{}` to resume admission; unverified listeners are left untouched.
+- **Preferences & single instance:** Stores view and folder preferences under `~/.config/basalt-tray/config.json` on Linux (XDG) or `HKCU\Software\BasaltTray` on Windows.
 
 </details>
 
@@ -164,13 +176,19 @@ blood test --release
 blood build --release --opt z -o "$env:TEMP\basalt-tray.exe"
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full verification suite (C callback and layout tests, offline panel renderer, fake server, flicker checks, and regenerating README media).
+For Linux unit tests:
+
+```bash
+python3 -m unittest -v linux/tests/test_basalt_ctl.py
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full verification suite and [docs/linux.md](docs/linux.md) for Omarchy validation commands.
 
 ## Credits and license
 
 - [Basalt](https://github.com/jesdga95/basalt) by Jesús Gulfo and contributors is the upstream inference engine whose console inspired the tray's ember palette, monospaced readouts, and hexagonal memory meters.
 - [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) by KurrynDev13 and contributors adapts Basalt for NVIDIA Ada Lovelace GPUs.
-- [Blood](https://github.com/anomalyco/blood) by Anomaly powers server communication and command handling; the panel and layered icon are drawn locally with Win32.
+- [Blood](https://github.com/anomalyco/blood) by Anomaly powers Windows server communication and command handling; the Windows panel and layered icon are drawn locally with Win32, and the Omarchy plugin runs natively inside `omarchy-shell`.
 
 This is an independent community project, unaffiliated with either engine team. Their names identify the software the tray targets, and neither project's logo is bundled.
 

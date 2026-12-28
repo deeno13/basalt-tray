@@ -29,7 +29,7 @@
       "installRoot": "",
       "pollIntervalSec": 3,
       "barDisplay": "icon",
-      "defaultView": "simple"
+      "defaultView": "auto"
     },
     "schema": [
       {
@@ -37,7 +37,7 @@
         "type": "string",
         "label": "Basalt install folder",
         "defaultValue": "",
-        "description": "Absolute path to Basalt or Basalt-Ada (leave blank to use BASALT_TRAY_ROOT or auto-detect)."
+        "description": "Optional override path. Leave blank to auto-detect or pick via More → Choose Basalt folder."
       },
       {
         "key": "pollIntervalSec",
@@ -63,12 +63,14 @@
       {
         "key": "defaultView",
         "type": "enum",
-        "label": "Default panel view",
+        "label": "Panel view",
         "options": [
+          "auto",
           "simple",
           "advanced"
         ],
-        "defaultValue": "simple"
+        "defaultValue": "auto",
+        "description": "Remember your last Simple/Advanced choice (auto), or always start in a fixed view."
       }
     ]
   }

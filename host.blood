@@ -25,21 +25,34 @@ priv service Server {
     fn sleep(ms: u32);
 }
 
-priv layer Server.Live: Server needs { Net, std.sys.Env } {
+priv layer Server.Live: Server needs { Net, std.sys.Env, std.sys.Fs } {
     fn request(port: u16, path: str, body: str) -> str fails { Offline, Invalid } { http(port, path, body)? }
     fn launch() -> bool {
-        let root = install_root()
+        let root = live_root()
         let cmd = "\"${engine_path(root)}\" serve --config \"${config_path(root)}\" --lazy"
         Net.start(wide(root), wide(cmd)) != 0
     }
     fn claim(port: u16) -> u64 {
-        let root = install_root()
+        let root = live_root()
         Net.listener(port, wide(engine_path(root)), wide(config_path(root)))
     }
     fn kill(h: u64, port: u16) -> bool { Net.stop(h, port) != 0 }
     fn release(h: u64) { let _ = Net.release(h) }
     fn now() -> u64 { Net.now() }
     fn sleep(ms: u32) { Net.sleep(ms) }
+}
+
+priv fn utf8_result(buf: Vec<u8>, n: u32) -> str {
+    if n == 0 || n.to_u64() > buf.len() { return "" }
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+}
+
+priv fn live_root() -> str needs { Net, std.sys.Env, std.sys.Fs } {
+    let saved_buf = Vec.filled<u8>(1024, 0)
+    let saved_n = Net.saved_root(mut saved_buf)
+    let exe_buf = Vec.filled<u8>(1024, 0)
+    let exe_n = Net.exe_dir(mut exe_buf)
+    resolve_root(try std.os.env("BASALT_TRAY_ROOT"), utf8_result(saved_buf, saved_n), utf8_result(exe_buf, exe_n))
 }
 
 priv extern service Net {
@@ -57,6 +70,8 @@ priv extern service Net {
     fn listener(port: u16, @ptr engine: [u16], @ptr config: [u16]) -> u64 = "tray_listener";
     fn stop(h: u64, port: u16) -> i32 = "tray_stop";
     fn release(h: u64) -> i32 = "CloseHandle";
+    fn saved_root(mut out: [u8]) -> u32 = "tray_saved_root";
+    fn exe_dir(mut out: [u8]) -> u32 = "tray_exe_dir";
     fn sleep(ms: u32) = "Sleep";
     fn now() -> u64 = "GetTickCount64";
 }
@@ -106,7 +121,7 @@ priv fn keep(_bytes: Vec<u8>) {}
 pub fn tray_work(kind: u32, input: [u8], mut output: [u8]) -> u32 {
     provide { Net, Server.Live, std.sys.Host } {
         // Use one port throughout a job, including listener verification and shutdown.
-        let port = server_port(config_text())
+        let port = server_port(config_text_at(live_root()))
         let alias = std.text.from_utf8_slice(input) ?? ""
         finish(port, kind, alias, mut output)
     }

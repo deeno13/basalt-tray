@@ -1,12 +1,32 @@
 namespace tray
 
-test "the engine and config share the selected installation" {
-    provide { std.sys.Env.Test } {
-        assert install_root() == r"C:\Basalt-Ada"
-        std.sys.Env.Test.set("BASALT_TRAY_ROOT", "C:\\Program Files\\Basalt\\")
-        let root = install_root()
+test "the engine and config follow env override, saved folder, auto-detect, then default" {
+    provide { std.sys.MemFs } {
+        // Default fallback when nothing exists on disk.
+        assert resolve_root(.None, "", r"D:\Apps\Tray") == r"C:\Basalt-Ada"
+
+        // Auto-detects C:\Basalt when present.
+        std.sys.Fs.make_dir_all(r"C:\Basalt")?
+        std.sys.Fs.write(r"C:\Basalt\basalt_config.json", b"{}")?
+        assert resolve_root(.None, "", r"D:\Apps\Tray") == r"C:\Basalt"
+
+        // Auto-detects the exe directory ahead of standard defaults.
+        std.sys.Fs.make_dir_all(r"D:\Apps\Tray\bin")?
+        std.sys.Fs.write(r"D:\Apps\Tray\bin\basalt.exe", b"")?
+        assert resolve_root(.None, "", r"D:\Apps\Tray\") == r"D:\Apps\Tray"
+
+        // Saved folder preference wins over auto-detection.
+        assert resolve_root(.None, r"E:\Custom\Basalt-Ada\", r"D:\Apps\Tray") == r"E:\Custom\Basalt-Ada"
+
+        // Explicit BASALT_TRAY_ROOT env var overrides everything.
+        let root = resolve_root(.Some("C:\\Program Files\\Basalt\\"), r"E:\Custom\Basalt-Ada", r"D:\Apps\Tray")
         assert engine_path(root) == r"C:\Program Files\Basalt\bin\basalt.exe"
         assert config_path(root) == r"C:\Program Files\Basalt\basalt_config.json"
+
+        // has_basalt requires bin\basalt.exe or basalt_config.json.
+        assert has_basalt(r"C:\Basalt")
+        assert has_basalt(r"D:\Apps\Tray")
+        assert !has_basalt(r"D:\Empty")
     }
 }
 
@@ -172,14 +192,16 @@ test "the model list checks the loaded alias and offers to unload it" {
     assert listed(model_items(state, choices)) == "100 0 A\n101 8 B\n5 2 Unload model"
     state.pending = LOAD
     assert listed(model_items(state, choices)) == "100 1 A\n101 9 B\n5 3 Unload model"
-    assert listed(model_items(State { phase: .Idle }, [])) == "0 1 No models in the config\n8 0 Open config"
+    assert listed(model_items(State { phase: .Idle }, [])) == "0 1 No models in the config\n11 0 Choose Basalt folder...\n8 0 Open config"
 }
 
 test "the More list offers what the server state allows" {
-    let rest = "8 2 Open config\n9 0 Open logs folder\n10 2 Exit tray, keep server"
-    assert listed(command_items(State { phase: .Stopped })) == "2 0 Start server\n$rest"
-    assert listed(command_items(State { phase: .Unavailable })) == "2 0 Start server\n$rest\n6 0 Stop server and exit"
-    assert listed(command_items(State { phase: .Idle })) == "3 0 Stop server\n$rest\n6 0 Stop server and exit"
+    let rest = "8 2 Open config\n9 0 Open logs folder\n11 0 Choose Basalt folder...\n12 0 Start with Windows\n10 2 Exit tray, keep server"
+    assert listed(command_items(State { phase: .Stopped }, false)) == "2 0 Start server\n$rest"
+    assert listed(command_items(State { phase: .Unavailable }, false)) == "2 0 Start server\n$rest\n6 0 Stop server and exit"
+    assert listed(command_items(State { phase: .Idle }, false)) == "3 0 Stop server\n$rest\n6 0 Stop server and exit"
+    let checked = "8 2 Open config\n9 0 Open logs folder\n11 0 Choose Basalt folder...\n12 8 Start with Windows\n10 2 Exit tray, keep server"
+    assert listed(command_items(State { phase: .Stopped }, true)) == "2 0 Start server\n$checked"
 }
 
 /// A decision in words.
@@ -189,6 +211,8 @@ priv fn said(act: Act) -> str {
         .Quit => "quit",
         .OpenConfig => "config",
         .OpenLogs => "logs",
+        .PickFolder => "folder",
+        .ToggleAutostart => "autostart",
         .Run(cmd, alias) => "run $cmd $alias",
         .Warn(message) => message.clone(),
     }
@@ -202,15 +226,17 @@ test "a chosen model is loaded by its alias, and a stale choice does nothing" {
     assert said(chosen(state, UNLOAD, choices)) == "run 5 A"
 }
 
-test "only the config, the logs and leaving work while a command runs" {
+test "only the config, logs, startup toggle and leaving work while a command runs" {
     let choices: Vec<Preset> = [Preset { alias: "A" }]
     let state = State { phase: .Loaded("A"), pending: LOAD, target: "A" }
-    for cmd in [START, STOP, UNLOAD, STOP_EXIT, FIRST_MODEL] {
+    for cmd in [START, STOP, UNLOAD, STOP_EXIT, FOLDER, FIRST_MODEL] {
         assert said(chosen(state, cmd, choices)) == "stay"
     }
     assert said(chosen(state, CONFIG, choices)) == "config"
     assert said(chosen(state, LOGS, choices)) == "logs"
+    assert said(chosen(state, AUTOSTART, choices)) == "autostart"
     assert said(chosen(state, EXIT, choices)) == "quit"
+    assert said(chosen(State { phase: .Idle }, FOLDER, choices)) == "folder"
 }
 
 test "stop and exit leaves at once when the server is known to be stopped" {

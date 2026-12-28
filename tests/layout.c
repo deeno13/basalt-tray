@@ -84,10 +84,10 @@ int main(void) {
     scroll(&list, 0, 0);
     assert(list.first == 3);
 
-    // Keys skip disabled rows and stop at either end.
+    // Keys skip disabled rows and stop at either end. Checked toggles in More do not steal initial focus.
     expect_list(&list, MORE, 0);
-    assert(receive(&list, SHOW_COMMANDS, (Row[]){ { STOP, ITEM_DISABLED, 0 }, { CONFIG, ITEM_GROUP, 5 }, { EXIT, 0, 12 },
-                   { STOP_EXIT, ITEM_DISABLED, 17 } }, 4, L"Stop\0Config\0Exit\0Both") == OPENED);
+    assert(receive(&list, SHOW_COMMANDS, (Row[]){ { STOP, ITEM_DISABLED, 0 }, { CONFIG, ITEM_GROUP, 5 }, { AUTOSTART, ITEM_CHECKED, 12 },
+                   { STOP_EXIT, ITEM_DISABLED, 17 } }, 4, L"Stop\0Config\0Auto\0Both") == OPENED);
     assert(start_item(&list) == 1 && next_item(&list, -1, 1) == 1 && next_item(&list, -1, -1) == 2);
     assert(next_item(&list, 1, 1) == 2 && next_item(&list, 2, 1) == -1 && next_item(&list, 1, -1) == -1);
     Layout more = arrange(&list, 0, FALSE);

@@ -12,10 +12,24 @@ priv extern service Shell {
     fn open(hwnd: u64, verb: u64, @ptr file: [u16], args: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW";
     fn submit(slot: u32, kind: u32, bytes: [u8]) -> i32 = "tray_submit";
     fn take(slot: u32, mut result: u32, mut output: [u8]) -> u32 = "tray_take";
+    fn saved_root(mut out: [u8]) -> u32 = "tray_saved_root";
+    fn save_root(@ptr root: [u16]) -> i32 = "tray_save_root";
+    fn exe_dir(mut out: [u8]) -> u32 = "tray_exe_dir";
+    fn pick_folder(@ptr initial: [u16], mut out: [u8]) -> u32 = "tray_pick_folder";
+    fn autostart_get() -> i32 = "tray_autostart_get";
+    fn autostart_set(enable: i32) -> i32 = "tray_autostart_set";
 }
 
-priv fn presets() -> Vec<Preset> needs { std.sys.Fs, std.sys.Env } {
-    let config = std.json.decode<Config>(config_text()) ?? Config { models: [] }
+priv fn current_root() -> str needs { Shell, std.sys.Env, std.sys.Fs } {
+    let saved_buf = Vec.filled<u8>(1024, 0)
+    let saved_n = Shell.saved_root(mut saved_buf)
+    let exe_buf = Vec.filled<u8>(1024, 0)
+    let exe_n = Shell.exe_dir(mut exe_buf)
+    resolve_root(try std.os.env("BASALT_TRAY_ROOT"), utf8_result(saved_buf, saved_n), utf8_result(exe_buf, exe_n))
+}
+
+priv fn presets() -> Vec<Preset> needs { Shell, std.sys.Fs, std.sys.Env } {
+    let config = std.json.decode<Config>(config_text_at(current_root())) ?? Config { models: [] }
     config.models
 }
 
@@ -53,14 +67,38 @@ priv fn submit(slot: u32, kind: u32, name: str) -> bool needs { Shell } {
 }
 
 /// Carries out a decision. False ends the tray.
-priv fn perform(mut state: State, act: Act) -> bool needs { Shell, std.sys.Env } {
+priv fn perform(mut state: State, act: Act) -> bool needs { Shell, std.sys.Env, std.sys.Fs } {
     match act {
         .Stay => {},
         .Quit => return false,
-        .OpenConfig => open(config_path(install_root())),
+        .OpenConfig => {
+            let path = config_path(current_root())
+            if std.sys.Fs.exists(path) ?? false { open(path) }
+            else { Shell.error(wide("Could not find $path. Use More > Choose Basalt folder... to select your Basalt installation.")) }
+        },
         .OpenLogs => {
             let home = std.os.env("USERPROFILE") ?? ""
             open("$home\\.cache\\basalt")
+        },
+        .PickFolder => {
+            let buf = Vec.filled<u8>(1024, 0)
+            let n = Shell.pick_folder(wide(current_root()), mut buf)
+            let picked = normalize_root(utf8_result(buf, n))
+            if !picked.is_empty() {
+                if !has_basalt(picked) {
+                    Shell.error(wide("Could not find bin\\basalt.exe or basalt_config.json in $picked. Choose the folder where Basalt or Basalt-Ada is installed."))
+                } else if Shell.save_root(wide(picked)) == 0 {
+                    Shell.error(wide("Windows could not save the selected Basalt folder."))
+                } else {
+                    let _ = submit(0, POLL, "")
+                }
+            }
+        },
+        .ToggleAutostart => {
+            let next = if Shell.autostart_get() != 0 { 0 } else { 1 }
+            if Shell.autostart_set(next) == 0 {
+                Shell.error(wide("Windows could not update the sign-in startup setting."))
+            }
         },
         .Run(cmd, alias) => if submit(1, cmd, alias) {
             state.pending = cmd
@@ -94,7 +132,7 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
         let event = Shell.next()
         if event == QUIT { return }
         if event == SHOW_MENU { Shell.panel() }
-        if event == OPEN_WEB { open(web_url(server_port(config_text()))) }
+        if event == OPEN_WEB { open(web_url(server_port(config_text_at(current_root())))) }
         let code: u32 = 0
         if Shell.take(0, mut code, mut output) == POLL {
             sample = 1
@@ -113,7 +151,7 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
             let latest = presets()
             if send(SHOW_MODELS, model_items(state, latest)) { choices = move latest }
         }
-        if event == SHOW_COMMANDS { let _ = send(SHOW_COMMANDS, command_items(state)) }
+        if event == SHOW_COMMANDS { let _ = send(SHOW_COMMANDS, command_items(state, Shell.autostart_get() != 0)) }
         if event >= COMMAND {
             let next = chosen(state, event - COMMAND, choices)
             if !perform(mut state, next) { return }

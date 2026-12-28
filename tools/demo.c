@@ -120,11 +120,13 @@ static void open_models_list(int checked_index) {
 }
 
 static void open_more_list(void) {
-    static const wchar_t commands[] = L"Stop server\0Open config\0Open logs folder\0Exit tray, keep server\0Stop server and exit";
+    static const wchar_t commands[] = L"Stop server\0Open config\0Open logs folder\0Choose Basalt folder...\0Start with Windows\0Exit tray, keep server\0Stop server and exit";
     Row rows[] = {
         { STOP, 0, 0 },
         { CONFIG, ITEM_GROUP, 0 },
         { LOGS, 0, 0 },
+        { FOLDER, 0, 0 },
+        { AUTOSTART, ITEM_CHECKED, 0 },
         { EXIT, ITEM_GROUP, 0 },
         { STOP_EXIT, 0, 0 },
     };

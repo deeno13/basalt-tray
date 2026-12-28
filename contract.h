@@ -6,7 +6,7 @@
 enum { QUIT, TICK, DONE, SHOW_MENU, OPEN_WEB, SHOW_MODELS, SHOW_COMMANDS, COMMAND = 1000 };
 
 // Commands. FIRST_MODEL and up load the model at that place in the config.
-enum { START = 2, STOP, LOAD, UNLOAD, STOP_EXIT, CONFIG = 8, LOGS, EXIT, FIRST_MODEL = 100 };
+enum { START = 2, STOP, LOAD, UNLOAD, STOP_EXIT, CONFIG = 8, LOGS, EXIT, FOLDER, AUTOSTART, FIRST_MODEL = 100 };
 
 // Flags on a list item. A group starts below a divider.
 enum { ITEM_DISABLED = 1, ITEM_GROUP = 2, ITEM_CHECKED = 8 };

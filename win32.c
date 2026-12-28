@@ -1,10 +1,12 @@
 // Windows SDK interop for Blood. All model policy and HTTP work lives in server.blood.
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
+#define COBJMACROS
 #include <winsock2.h>
 #include <windows.h>
 #include <winternl.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <iphlpapi.h>
 #include <math.h>
 #include <stdint.h>
@@ -296,4 +298,89 @@ HANDLE tray_listener(USHORT port, const wchar_t *engine, const wchar_t *config) 
 int tray_stop(HANDLE h, USHORT port) {
     return GetProcessId(h) == port_owner(port) && TerminateProcess(h, 0) &&
            WaitForSingleObject(h, 5000) == WAIT_OBJECT_0;
+}
+
+#define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define RUN_VALUE L"BasaltAdaTray"
+
+static unsigned to_utf8(const wchar_t *src, BYTE *out, size_t cap) {
+    if (!src || !*src || !cap) return 0;
+    int n = WideCharToMultiByte(CP_UTF8, 0, src, -1, (char *)out, (int)cap, NULL, NULL);
+    return n > 1 ? (unsigned)(n - 1) : 0;
+}
+
+unsigned tray_saved_root(BYTE *out, size_t cap) {
+    wchar_t path[MAX_PATH] = {0};
+    DWORD bytes = sizeof path;
+    if (RegGetValueW(HKEY_CURRENT_USER, PREFS, L"Root", RRF_RT_REG_SZ, NULL, path, &bytes)) return 0;
+    return to_utf8(path, out, cap);
+}
+
+int tray_save_root(const wchar_t *root) {
+    if (!root || !*root) return 0;
+    DWORD bytes = (DWORD)((wcslen(root) + 1) * sizeof(wchar_t));
+    return RegSetKeyValueW(HKEY_CURRENT_USER, PREFS, L"Root", REG_SZ, root, bytes) == ERROR_SUCCESS;
+}
+
+unsigned tray_exe_dir(BYTE *out, size_t cap) {
+    wchar_t path[MAX_PATH] = {0};
+    DWORD n = GetModuleFileNameW(NULL, path, ARRAYSIZE(path));
+    if (!n || n >= ARRAYSIZE(path)) return 0;
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (!slash) return 0;
+    *slash = 0;
+    return to_utf8(path, out, cap);
+}
+
+unsigned tray_pick_folder(const wchar_t *initial, BYTE *out, size_t cap) {
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return 0;
+    unsigned written = 0;
+    IFileOpenDialog *dlg = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&dlg))) {
+        DWORD opts = 0;
+        if (SUCCEEDED(IFileOpenDialog_GetOptions(dlg, &opts)))
+            IFileOpenDialog_SetOptions(dlg, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        IFileOpenDialog_SetTitle(dlg, L"Select Basalt installation folder");
+        if (initial && *initial) {
+            IShellItem *start = NULL;
+            if (SUCCEEDED(SHCreateItemFromParsingName(initial, NULL, &IID_IShellItem, (void **)&start))) {
+                IFileOpenDialog_SetFolder(dlg, start);
+                IShellItem_Release(start);
+            }
+        }
+        if (SUCCEEDED(IFileOpenDialog_Show(dlg, NULL))) {
+            IShellItem *item = NULL;
+            if (SUCCEEDED(IFileOpenDialog_GetResult(dlg, &item))) {
+                PWSTR path = NULL;
+                if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path))) {
+                    written = to_utf8(path, out, cap);
+                    CoTaskMemFree(path);
+                }
+                IShellItem_Release(item);
+            }
+        }
+        IFileOpenDialog_Release(dlg);
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+    return written;
+}
+
+int tray_autostart_get(void) {
+    wchar_t value[MAX_PATH + 8] = {0};
+    DWORD bytes = sizeof value;
+    return RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ, NULL, value, &bytes) == ERROR_SUCCESS && value[0] != 0;
+}
+
+int tray_autostart_set(int enable) {
+    if (!enable) {
+        LSTATUS rc = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
+        return rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND;
+    }
+    wchar_t exe[MAX_PATH] = {0}, quoted[MAX_PATH + 4] = {0};
+    DWORD n = GetModuleFileNameW(NULL, exe, ARRAYSIZE(exe));
+    if (!n || n >= ARRAYSIZE(exe)) return 0;
+    swprintf_s(quoted, ARRAYSIZE(quoted), L"\"%ls\"", exe);
+    DWORD bytes = (DWORD)((wcslen(quoted) + 1) * sizeof(wchar_t));
+    return RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, REG_SZ, quoted, bytes) == ERROR_SUCCESS;
 }

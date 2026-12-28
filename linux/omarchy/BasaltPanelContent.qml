@@ -7,7 +7,7 @@ import "BasaltModel.js" as Model
 // Lazy-loaded popout body for Basalt Tray. Matches Omarchy's native panel
 // rhythm (PanelHero, ButtonGroup, CornerRectangle cards, PanelKeyCatcher)
 // while preserving Basalt Tray's Simple/Advanced telemetry, hexagonal memory
-// meters, model switcher, and safe local server controls.
+// meters, model switcher, folder setup, and safe local server controls.
 Item {
   id: content
 
@@ -15,6 +15,7 @@ Item {
 
   property bool modelListOpen: false
   property bool moreMenuOpen: false
+  property bool folderEditorOpen: false
   property int listCursor: -1
 
   readonly property color fg: Commons.Color.popups.text
@@ -25,6 +26,7 @@ Item {
   readonly property bool busy: host.pendingCommand !== ""
   readonly property bool isRunning: host.phase === "idle" || host.phase === "loaded"
   readonly property bool isLoaded: host.phase === "loaded"
+  readonly property bool needsFolder: !host.configExists && !host.engineExists && host.phase === "stopped"
   readonly property var figs: host.figures
 
   readonly property var modelRows: {
@@ -34,8 +36,16 @@ Item {
       rows.push({ kind: "model", alias: list[i], label: list[i], checked: list[i] === host.loadedModel })
     }
     if (list.length === 0) {
-      rows.push({ kind: "empty", alias: "", label: "No models in basalt_config.json", disabled: true })
-      rows.push({ kind: "config", alias: "", label: "Open config" })
+      rows.push({
+        kind: "empty",
+        alias: "",
+        label: host.configExists ? "No models in basalt_config.json" : "Basalt folder not found",
+        disabled: true
+      })
+      rows.push({ kind: "folder", alias: "", label: "Choose Basalt folder…" })
+      if (host.configExists) {
+        rows.push({ kind: "config", alias: "", label: "Open config" })
+      }
     }
     if (isLoaded) {
       rows.push({ kind: "unload", alias: host.loadedModel, label: "Unload model", divider: true })
@@ -48,6 +58,7 @@ Item {
       { kind: isRunning ? "stop" : "start", label: isRunning ? "Stop server" : "Start server", disabled: busy },
       { kind: "config", label: "Open config", divider: true },
       { kind: "logs", label: "Open logs folder" },
+      { kind: "folder", label: "Choose Basalt folder…", disabled: busy },
       { kind: "refresh", label: "Refresh now", divider: true }
     ]
     return rows
@@ -59,12 +70,26 @@ Item {
   function resetDrawers() {
     modelListOpen = false
     moreMenuOpen = false
+    folderEditorOpen = false
     listCursor = -1
+  }
+
+  function openFolderEditor(initialPath) {
+    modelListOpen = false
+    moreMenuOpen = false
+    listCursor = -1
+    folderEditorOpen = true
+    folderPathInput.text = initialPath || host.resolvedRoot || ""
+    Qt.callLater(function() {
+      folderPathInput.forceActiveFocus()
+      folderPathInput.selectAll()
+    })
   }
 
   function toggleModelList() {
     if (busy) return
     moreMenuOpen = false
+    folderEditorOpen = false
     modelListOpen = !modelListOpen
     if (modelListOpen) {
       host.refreshConfig()
@@ -76,6 +101,7 @@ Item {
 
   function toggleMoreMenu() {
     modelListOpen = false
+    folderEditorOpen = false
     moreMenuOpen = !moreMenuOpen
     listCursor = moreMenuOpen ? initialRowIndex(moreRows) : -1
   }
@@ -110,6 +136,7 @@ Item {
     else if (row.kind === "unload") host.unloadModel(row.alias)
     else if (row.kind === "start") host.startServer()
     else if (row.kind === "stop") host.stopServer()
+    else if (row.kind === "folder") host.pickBasaltFolder()
     else if (row.kind === "config") host.openConfig()
     else if (row.kind === "logs") host.openLogs()
     else if (row.kind === "refresh") host.pollNow()
@@ -118,9 +145,10 @@ Item {
   PanelKeyCatcher {
     id: keyCatcher
     anchors.fill: parent
+    blocked: folderPathInput.activeFocus
 
     onCloseRequested: {
-      if (content.modelListOpen || content.moreMenuOpen) content.resetDrawers()
+      if (content.modelListOpen || content.moreMenuOpen || content.folderEditorOpen) content.resetDrawers()
       else content.host.close()
     }
 
@@ -235,6 +263,77 @@ Item {
       }
     }
 
+    // --- Inline Basalt folder editor (fallback when no GUI picker exists) -
+    CornerRectangle {
+      visible: content.folderEditorOpen
+      width: parent.width
+      implicitHeight: visible ? folderCol.implicitHeight + Style.space(20) : 0
+      radius: Style.cornerRadius
+      color: Style.hoverFill
+      border.color: content.cardBorder
+      border.width: Math.max(1, Style.normalBorderWidth)
+
+      Column {
+        id: folderCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: Style.space(10)
+        spacing: Style.space(8)
+
+        Text {
+          textFormat: Text.PlainText
+          text: "Basalt installation folder"
+          color: content.muted
+          font.family: content.monoFont
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        TextField {
+          id: folderPathInput
+          width: parent.width
+          foreground: content.fg
+          accent: Commons.Color.accent
+          placeholderText: "~/Basalt-Ada"
+          onAccepted: content.host.saveBasaltFolder(text)
+          Keys.onEscapePressed: {
+            content.folderEditorOpen = false
+            keyCatcher.forceActiveFocus()
+          }
+        }
+
+        Row {
+          width: parent.width
+          spacing: Style.space(8)
+
+          Button {
+            width: (parent.width - Style.space(8)) / 2
+            text: "Save folder"
+            bordered: true
+            foreground: content.fg
+            accent: Commons.Color.accent
+            fontFamily: content.monoFont
+            fontSize: Style.font.bodySmall
+            onClicked: content.host.saveBasaltFolder(folderPathInput.text)
+          }
+
+          Button {
+            width: (parent.width - Style.space(8)) / 2
+            text: "Cancel"
+            bordered: true
+            foreground: content.fg
+            accent: Commons.Color.accent
+            fontFamily: content.monoFont
+            fontSize: Style.font.bodySmall
+            onClicked: {
+              content.folderEditorOpen = false
+              keyCatcher.forceActiveFocus()
+            }
+          }
+        }
+      }
+    }
+
     // --- Model selector trigger -------------------------------------------
     BorderSurface {
       id: modelSelector
@@ -289,7 +388,7 @@ Item {
           id: promptHint
           visible: !content.busy && !content.isLoaded
           textFormat: Text.PlainText
-          text: "Load model"
+          text: content.needsFolder ? "Choose folder" : "Load model"
           color: Commons.Color.accent
           font.family: content.monoFont
           font.pixelSize: Style.font.bodySmall

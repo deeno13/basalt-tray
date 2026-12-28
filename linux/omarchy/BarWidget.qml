@@ -13,8 +13,8 @@ import "BasaltModel.js" as Model
 // - Polls 127.0.0.1:<port>/v1/models and /metrics in-process via XMLHttpRequest
 //   (zero subprocesses per tick) and pauses when the bar is hidden, locked, or
 //   covered by a fullscreen window while the panel is closed.
-// - Delegates detached server launch and /proc-verified safe shutdown to the
-//   bundled linux/basalt-ctl.py helper.
+// - Delegates detached server launch, /proc-verified safe shutdown, XDG folder
+//   preferences, and native folder picking to linux/basalt-ctl.py.
 Panel {
   id: root
   moduleName: "io.github.deeno13.basalt-tray"
@@ -33,11 +33,16 @@ Panel {
   readonly property string installRootSetting: String(setting("installRoot", "") || "").trim()
   readonly property int pollIntervalMs: Math.max(1, Math.min(30, Number(setting("pollIntervalSec", 3)) || 3)) * 1000
   readonly property string barDisplaySetting: String(setting("barDisplay", "icon") || "icon")
-  property bool advancedView: String(setting("defaultView", "simple")) === "advanced"
+  readonly property string defaultViewSetting: String(setting("defaultView", "auto") || "auto")
+  property bool advancedView: defaultViewSetting === "advanced"
+  property bool _viewInitialized: false
 
   // Resolved installation & config state
   property string resolvedRoot: ""
+  property string rootSource: "default"
   property string configPath: ""
+  property bool configExists: false
+  property bool engineExists: false
   property int port: Model.DEFAULT_PORT
   property var configModels: []
 
@@ -56,6 +61,7 @@ Panel {
   property var cpuHistory: []
 
   property bool _pollInFlight: false
+  property bool _pickingFolder: false
 
   readonly property string ctlScriptPath: {
     var url = String(Qt.resolvedUrl("../basalt-ctl.py"))
@@ -96,7 +102,13 @@ Panel {
   implicitHeight: barButton.implicitHeight
 
   function setAdvancedView(next) {
-    advancedView = !!next
+    var val = !!next
+    advancedView = val
+    _viewInitialized = true
+    if (defaultViewSetting === "auto" && !viewSaver.running) {
+      viewSaver.command = ["python3", ctlScriptPath, "set-view", val ? "advanced" : "simple"]
+      viewSaver.running = true
+    }
   }
 
   function ctlBaseArgs() {
@@ -196,6 +208,28 @@ Panel {
   function loadModel(alias) { if (alias) runServerAction("load", alias) }
   function unloadModel(alias) { if (alias) runServerAction("unload", alias) }
 
+  function pickBasaltFolder() {
+    if (installRootSetting !== "") {
+      errorBanner = "Basalt folder is pinned in shell.json (installRoot). Clear it there to pick a folder from the panel."
+      return
+    }
+    if (folderPickerRunner.running) return
+    errorBanner = ""
+    _pickingFolder = true
+    var args = ctlBaseArgs()
+    args.push("pick-folder")
+    folderPickerRunner.command = args
+    folderPickerRunner.running = true
+  }
+
+  function saveBasaltFolder(pathText) {
+    var trimmed = String(pathText || "").trim()
+    if (!trimmed || folderSaveRunner.running) return
+    errorBanner = ""
+    folderSaveRunner.command = ["python3", ctlScriptPath, "set-root", trimmed]
+    folderSaveRunner.running = true
+  }
+
   function runFireAndForget(subcmd) {
     if (launcherRunner.running) return
     var args = ctlBaseArgs()
@@ -209,6 +243,10 @@ Panel {
   function openLogs() { runFireAndForget("open-logs") }
 
   onInstallRootSettingChanged: refreshConfig()
+  onDefaultViewSettingChanged: {
+    if (defaultViewSetting === "simple") advancedView = false
+    else if (defaultViewSetting === "advanced") advancedView = true
+  }
   onOpenedChanged: {
     if (opened) {
       refreshConfig()
@@ -239,7 +277,7 @@ Panel {
     onFileChanged: reload()
   }
 
-  // Discovers install root, config path, port, and model aliases
+  // Discovers install root, config path, port, model aliases, and saved view
   Process {
     id: configProbe
     stdout: StdioCollector {
@@ -248,9 +286,16 @@ Panel {
           var info = JSON.parse(String(text || ""))
           if (info && typeof info === "object") {
             if (typeof info.root === "string") root.resolvedRoot = info.root
+            if (typeof info.rootSource === "string") root.rootSource = info.rootSource
             if (typeof info.configPath === "string") root.configPath = info.configPath
+            root.configExists = !!info.configExists
+            root.engineExists = !!info.engineExists
             if (typeof info.port === "number" && info.port > 0) root.port = info.port
             if (Array.isArray(info.models)) root.configModels = info.models
+            if (!root._viewInitialized && root.defaultViewSetting === "auto" && info.hasSavedView) {
+              root.advancedView = !!info.advanced
+              root._viewInitialized = true
+            }
           }
         } catch (e) {}
       }
@@ -278,6 +323,59 @@ Panel {
       }
       root.pollNow()
     }
+  }
+
+  // Launches a native desktop folder picker while KeyboardPanel yields focus
+  Process {
+    id: folderPickerRunner
+    property string _output: ""
+    stdout: StdioCollector {
+      onStreamFinished: folderPickerRunner._output = String(text || "")
+    }
+    onExited: function(exitCode) {
+      root._pickingFolder = false
+      var payload = {}
+      try { payload = JSON.parse(folderPickerRunner._output || "{}") } catch (e) {}
+      folderPickerRunner._output = ""
+      if (exitCode === 3 || payload.status === "no-picker") {
+        if (popup.loadedContent) popup.loadedContent.openFolderEditor(root.resolvedRoot)
+        return
+      }
+      if (payload.status === "selected") {
+        if (payload.warning) root.errorBanner = payload.warning
+        root.refreshConfig()
+        root.pollNow()
+      } else if (payload.status === "error" && payload.message) {
+        root.errorBanner = payload.message
+      }
+    }
+  }
+
+  // Saves a manually entered Basalt folder path from the inline fallback editor
+  Process {
+    id: folderSaveRunner
+    property string _output: ""
+    stdout: StdioCollector {
+      onStreamFinished: folderSaveRunner._output = String(text || "")
+    }
+    onExited: function(exitCode) {
+      var payload = {}
+      try { payload = JSON.parse(folderSaveRunner._output || "{}") } catch (e) {}
+      folderSaveRunner._output = ""
+      if (exitCode === 0 && payload.status === "selected") {
+        if (popup.loadedContent) popup.loadedContent.folderEditorOpen = false
+        if (payload.warning) root.errorBanner = payload.warning
+        root.refreshConfig()
+        root.pollNow()
+      } else {
+        root.errorBanner = payload.message || "Could not save Basalt folder."
+      }
+    }
+  }
+
+  // Persists Simple/Advanced toggle in XDG config
+  Process {
+    id: viewSaver
   }
 
   // Opens Web UI, config file, or logs folder via xdg-open
@@ -326,6 +424,7 @@ Panel {
     bar: root.bar
     owner: root
     open: root.opened
+    yielding: root._pickingFolder
     popoutSwitching: root.popoutSwitching
     popoutSwitchClosing: root.popoutSwitchClosing
     contentWidth: Style.space(388)

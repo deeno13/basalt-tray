@@ -3,11 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 CTL_PATH = Path(__file__).resolve().parents[1] / "basalt-ctl.py"
 SPEC = importlib.util.spec_from_file_location("basalt_ctl", CTL_PATH)
@@ -96,6 +95,78 @@ def row(name: str, status: str, owned_by: str = "basalt") -> dict:
     return {"id": name, "owned_by": owned_by, "status": {"value": status}}
 
 
+class RootDiscoveryAndPrefsTests(unittest.TestCase):
+    def test_root_precedence_setting_env_saved_auto_default(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            c1 = base / "empty"
+            c2 = base / "found"
+            c1.mkdir()
+            c2.mkdir()
+            (c2 / "basalt_config.json").write_text("{}", encoding="utf-8")
+
+            root, src = ctl.resolve_install_root_with_source(
+                "/explicit/dir/", env_root="/env/dir", saved_root="/saved/dir", candidates=[c1, c2]
+            )
+            self.assertEqual((root, src), (Path("/explicit/dir"), "setting"))
+
+            root, src = ctl.resolve_install_root_with_source(
+                "", env_root="/env/dir/", saved_root="/saved/dir", candidates=[c1, c2]
+            )
+            self.assertEqual((root, src), (Path("/env/dir"), "env"))
+
+            root, src = ctl.resolve_install_root_with_source(
+                "", env_root="", saved_root="/saved/dir/", candidates=[c1, c2]
+            )
+            self.assertEqual((root, src), (Path("/saved/dir"), "saved"))
+
+            root, src = ctl.resolve_install_root_with_source(
+                "", env_root="", saved_root="", candidates=[c1, c2]
+            )
+            self.assertEqual((root, src), (c2, "auto"))
+
+            root, src = ctl.resolve_install_root_with_source(
+                "", env_root="", saved_root="", candidates=[c1]
+            )
+            self.assertEqual((root, src), (c1, "default"))
+
+    def test_apply_selected_root_validates_and_saves_prefs(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            pref_file = base / "xdg" / "basalt-tray" / "config.json"
+            missing_code, missing_res = ctl.apply_selected_root(str(base / "nope"), pref_file)
+            self.assertEqual(missing_code, ctl.REFUSED)
+            self.assertEqual(missing_res["status"], "error")
+
+            empty_dir = base / "empty-dir"
+            empty_dir.mkdir()
+            ok_code, ok_res = ctl.apply_selected_root(str(empty_dir), pref_file)
+            self.assertEqual(ok_code, ctl.OK)
+            self.assertTrue(ok_res["warning"])
+            self.assertEqual(ctl.load_prefs(pref_file)["root"], str(empty_dir.resolve()))
+
+            (empty_dir / "basalt_config.json").write_text("{}", encoding="utf-8")
+            ok_code2, ok_res2 = ctl.apply_selected_root(str(empty_dir), pref_file)
+            self.assertEqual(ok_code2, ctl.OK)
+            self.assertEqual(ok_res2["warning"], "")
+            self.assertTrue(ok_res2["configExists"])
+
+    def test_pick_folder_handles_missing_picker_and_cancel(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            code, res = ctl.pick_folder_interactive(root, which_fn=lambda _: None)
+            self.assertEqual(code, ctl.NO_PICKER)
+            self.assertEqual(res["status"], "no-picker")
+
+            code2, res2 = ctl.pick_folder_interactive(
+                root,
+                which_fn=lambda name: "/usr/bin/zenity" if name == "zenity" else None,
+                run_fn=lambda *a, **kw: SimpleNamespace(returncode=1, stdout=""),
+            )
+            self.assertEqual(code2, ctl.OK)
+            self.assertEqual(res2["status"], "cancelled")
+
+
 class ConfigAndTelemetryTests(unittest.TestCase):
     def test_strip_json_comments_preserves_urls_in_strings(self):
         raw = """{
@@ -161,8 +232,8 @@ class ProcAndCmdlineVerificationTests(unittest.TestCase):
         tcp4 = "\n".join([
             "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
             "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 12345 1 0",
-            "   1: 00000000:1F90 00000000:0000 01 00000000:00000000 00:00000000 00000000  1000        0 99999 1 0",
-            "   2: 0A000001:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 77777 1 0",
+            "   1: 00000000:1F90 00000000:0000 01 00000000:00000000 00:00000000 00:00000000  1000        0 99999 1 0",
+            "   2: 0A000001:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00:00000000  1000        0 77777 1 0",
         ])
         self.assertEqual(ctl._parse_proc_net_inodes(tcp4, 8080, ipv6=False), {"12345"})
 

@@ -12,7 +12,7 @@ priv struct State {
 }
 
 /// What a rule asks main.blood to do.
-priv enum Act { Stay, Quit, OpenConfig, OpenLogs, Run(u32, str), Warn(str) }
+priv enum Act { Stay, Quit, OpenConfig, OpenLogs, PickFolder, ToggleAutostart, Run(u32, str), Warn(str) }
 
 /// The server's phase after a poll that ended with this code and loaded alias.
 priv fn phase(code: u32, name: str) -> Phase {
@@ -142,6 +142,7 @@ priv fn model_items(state: State, choices: Vec<Preset>) -> Vec<Item> {
     }
     if choices.is_empty() {
         items.push(Item { id: 0, flags: ITEM_DISABLED, label: "No models in the config" })
+        items.push(Item { id: FOLDER, label: "Choose Basalt folder..." })
         items.push(Item { id: CONFIG, label: "Open config" })
     }
     if color(state) == LOADED { items.push(Item { id: UNLOAD, flags: off + ITEM_GROUP, label: "Unload model" }) }
@@ -149,13 +150,15 @@ priv fn model_items(state: State, choices: Vec<Preset>) -> Vec<Item> {
 }
 
 /// The More list. Only commands that apply to the current state are offered.
-priv fn command_items(state: State) -> Vec<Item> {
+priv fn command_items(state: State, autostart: bool) -> Vec<Item> {
     let off: u32 = if state.pending != 0 { ITEM_DISABLED } else { 0 }
     let items = [
         if color(state) == OFF { Item { id: START, flags: off, label: "Start server" } }
         else { Item { id: STOP, flags: off, label: "Stop server" } },
         Item { id: CONFIG, flags: ITEM_GROUP, label: "Open config" },
         Item { id: LOGS, label: "Open logs folder" },
+        Item { id: FOLDER, flags: off, label: "Choose Basalt folder..." },
+        Item { id: AUTOSTART, flags: if autostart { ITEM_CHECKED } else { 0 }, label: "Start with Windows" },
         Item { id: EXIT, flags: ITEM_GROUP, label: "Exit tray, keep server" },
     ]
     if !(state.phase is .Stopped) { items.push(Item { id: STOP_EXIT, flags: off, label: "Stop server and exit" }) }
@@ -175,7 +178,9 @@ priv fn chosen(state: State, cmd: u32, choices: Vec<Preset>) -> Act {
     if cmd == EXIT { return .Quit }
     if cmd == CONFIG { return .OpenConfig }
     if cmd == LOGS { return .OpenLogs }
+    if cmd == AUTOSTART { return .ToggleAutostart }
     if state.pending != 0 { return .Stay }
+    if cmd == FOLDER { return .PickFolder }
     if cmd >= FIRST_MODEL {
         let i = (cmd - FIRST_MODEL).to_u64()
         return if i < choices.len() { .Run(LOAD, choices[i].alias.clone()) } else { .Stay }

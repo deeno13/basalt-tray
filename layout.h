@@ -97,10 +97,11 @@ static int next_item(const List *list, int from, int step) {
     return i < list->count ? i : -1;
 }
 
-// Where focus goes when a list opens: the checked item, or else the first one that is enabled.
+// Where focus goes when a list opens: the checked model, or else the first enabled item.
 static int start_item(const List *list) {
     int i = 0;
-    for (int k = 0; k < list->count; ++k) if (list->items[k].flags & ITEM_CHECKED) i = k;
+    if (list->shown == MODELS)
+        for (int k = 0; k < list->count; ++k) if (list->items[k].flags & ITEM_CHECKED) i = k;
     while (i < list->count-1 && (list->items[i].flags & ITEM_DISABLED)) ++i;
     return i;
 }

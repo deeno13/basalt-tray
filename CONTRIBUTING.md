@@ -36,7 +36,7 @@ $blood = "blood.exe"
 & $blood lint
 & $blood test --release
 
-clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\callbacks.c -o "$env:TEMP\tray-callbacks.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus
+clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\callbacks.c -o "$env:TEMP\tray-callbacks.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus -lole32
 & "$env:TEMP\tray-callbacks.exe"
 
 clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\layout.c -o "$env:TEMP\tray-layout.exe" -luser32
@@ -62,7 +62,7 @@ Draws every panel state and mid-animation frames in both dark and light themes t
 
 ```powershell
 $pictures = New-Item -ItemType Directory -Force "$env:TEMP\tray-pictures"
-clang.exe -O2 -Wall -Wextra -Werror -fuse-ld=lld tools\sheet.c -o "$env:TEMP\tray-sheet.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus
+clang.exe -O2 -Wall -Wextra -Werror -fuse-ld=lld tools\sheet.c -o "$env:TEMP\tray-sheet.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus -lole32
 & "$env:TEMP\tray-sheet.exe" $pictures
 ```
 
@@ -86,7 +86,7 @@ When you change the panel design, you can regenerate the icons, dark/light showc
 
 ```powershell
 $raw = New-Item -ItemType Directory -Force "$env:TEMP\tray-demo"
-clang.exe -O2 -Wall -Wextra -Werror -fuse-ld=lld tools\demo.c -o "$env:TEMP\tray-demo.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus
+clang.exe -O2 -Wall -Wextra -Werror -fuse-ld=lld tools\demo.c -o "$env:TEMP\tray-demo.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus -lole32
 & "$env:TEMP\tray-demo.exe" "docs\img" $raw.FullName
 
 foreach ($mode in @('dark', 'light')) {

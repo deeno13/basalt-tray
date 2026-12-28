@@ -420,6 +420,8 @@ static const wchar_t *command_glyph(unsigned id) {
     case STOP_EXIT: return L"\xE7E8";
     case CONFIG: return L"\xE713";
     case LOGS: return L"\xE838";
+    case FOLDER: return L"\xED25";
+    case AUTOSTART: return L"\xE945";
     case EXIT: return L"\xE711";
     }
     return L"";
@@ -482,6 +484,7 @@ static void draw_button(const Layout *l, int i) {
             if (checked) stroke((Point[]){ {X(w-28),Y(h/2)}, {X(w-24),Y(h/2+4)}, {X(w-16),Y(h/2-5)} }, 3, 1.75, colors.online);
         } else {
             label(9, 1, 20, h, 15, GLYPH, fg, DT_CENTER, command_glyph(item->id));
+            if (checked) stroke((Point[]){ {X(w-28),Y(h/2)}, {X(w-24),Y(h/2+4)}, {X(w-16),Y(h/2-5)} }, 3, 1.75, colors.online);
         }
         label(38, 0, w-(checked ? 74 : 48), h-1, 14, UI, fg, DT_LEFT, item->text);
     }
@@ -601,7 +604,9 @@ static void place(void) {
         if (i >= ROW) {
             const Item *item = item_at(&panel.list, i-ROW);
             wchar_t name[300];
-            swprintf_s(name, ARRAYSIZE(name), item->flags & ITEM_CHECKED ? L"%ls, loaded" : L"%ls", item->text);
+            swprintf_s(name, ARRAYSIZE(name),
+                       !(item->flags & ITEM_CHECKED) ? L"%ls" : item->id >= FIRST_MODEL ? L"%ls, loaded" : L"%ls, enabled",
+                       item->text);
             SetWindowTextW(panel.button[i], name);
             EnableWindow(panel.button[i], !(item->flags & ITEM_DISABLED));
         }

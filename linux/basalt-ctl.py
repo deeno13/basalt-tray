@@ -2,7 +2,8 @@
 """Linux control & telemetry helper for Basalt Tray (Omarchy, Waybar, CLI).
 
 Talks strictly over 127.0.0.1 with no proxy and no HTTP redirects, parses
-basalt_config.json (including // line comments), and verifies the exact local
+basalt_config.json (including // line comments), stores user preferences under
+XDG_CONFIG_HOME/basalt-tray/config.json, and verifies the exact local
 `python -m serve.server` process via /proc before stopping the server.
 """
 from __future__ import annotations
@@ -11,9 +12,11 @@ import argparse
 import http.client
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -29,6 +32,7 @@ GIB = 1073741824.0
 OK = 0
 UNREACHABLE = 1
 REFUSED = 2
+NO_PICKER = 3
 UNVERIFIED = 10
 NOT_STOPPED = 11
 STILL_PAUSED = 12
@@ -74,32 +78,47 @@ def cache_dir() -> Path:
     return base / "basalt"
 
 
-def candidate_roots(explicit: str = "") -> list[Path]:
-    roots: list[Path] = []
-    for raw in (explicit, os.environ.get("BASALT_TRAY_ROOT", "")):
-        cleaned = raw.strip()
-        if cleaned:
-            roots.append(Path(os.path.expanduser(cleaned)))
-            return roots
-    home = Path.home()
-    return [
-        home / "Basalt-Ada",
-        home / "basalt-ada",
-        home / "Basalt",
-        home / "basalt",
-        Path("/opt/basalt-ada"),
-        Path("/opt/basalt"),
-    ]
+def prefs_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "basalt-tray" / "config.json"
 
 
-def resolve_install_root(explicit: str = "") -> Path:
-    candidates = candidate_roots(explicit)
-    if len(candidates) == 1:
-        return candidates[0]
-    for path in candidates:
-        if (path / "basalt_config.json").is_file() or (path / "bin" / "basalt").is_file():
-            return path
-    return candidates[0]
+def load_prefs(path: Path | None = None) -> dict[str, Any]:
+    target = path or prefs_path()
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_prefs(updates: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+    target = path or prefs_path()
+    current = load_prefs(target)
+    current.update(updates)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(current, handle, indent=2)
+            handle.write("\n")
+        os.replace(tmp_name, target)
+    except OSError:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return current
+
+
+def normalize_root(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    expanded = os.path.expanduser(cleaned)
+    return expanded.rstrip("/") or "/"
 
 
 def config_path_for(root: Path) -> Path:
@@ -108,6 +127,72 @@ def config_path_for(root: Path) -> Path:
 
 def engine_path_for(root: Path) -> Path:
     return root / "bin" / "basalt"
+
+
+def has_basalt(root: Path) -> bool:
+    return config_path_for(root).is_file() or engine_path_for(root).is_file()
+
+
+def auto_detect_candidates(which_fn=shutil.which) -> list[Path]:
+    home = Path.home()
+    candidates: list[Path] = []
+    found_bin = which_fn("basalt")
+    if found_bin:
+        try:
+            resolved = Path(found_bin).resolve()
+            if resolved.parent.name == "bin":
+                candidates.append(resolved.parent.parent)
+        except OSError:
+            pass
+    candidates.extend([
+        home / "Basalt-Ada",
+        home / "basalt-ada",
+        home / "Basalt",
+        home / "basalt",
+        home / ".local" / "share" / "basalt-ada",
+        home / ".local" / "share" / "basalt",
+        Path("/opt/basalt-ada"),
+        Path("/opt/basalt"),
+        Path("/usr/local/share/basalt"),
+    ])
+    return candidates
+
+
+def resolve_install_root_with_source(
+    explicit: str = "",
+    *,
+    env_root: str | None = None,
+    saved_root: str | None = None,
+    candidates: list[Path] | None = None,
+) -> tuple[Path, str]:
+    """Resolve Basalt folder: explicit setting > BASALT_TRAY_ROOT > saved XDG pref > auto-detect > default."""
+    norm_explicit = normalize_root(explicit)
+    if norm_explicit:
+        return Path(norm_explicit), "setting"
+
+    raw_env = os.environ.get("BASALT_TRAY_ROOT", "") if env_root is None else env_root
+    norm_env = normalize_root(raw_env)
+    if norm_env:
+        return Path(norm_env), "env"
+
+    if saved_root is None:
+        raw_saved = load_prefs().get("root", "")
+        saved_root = raw_saved if isinstance(raw_saved, str) else ""
+    norm_saved = normalize_root(saved_root)
+    if norm_saved:
+        return Path(norm_saved), "saved"
+
+    probe = candidates if candidates is not None else auto_detect_candidates()
+    for path in probe:
+        if has_basalt(path):
+            return path, "auto"
+
+    return (probe[0] if probe else Path.home() / "Basalt-Ada"), "default"
+
+
+def resolve_install_root(explicit: str = "") -> Path:
+    root, _ = resolve_install_root_with_source(explicit)
+    return root
 
 
 def parse_config_text(text: str) -> dict[str, Any]:
@@ -727,12 +812,68 @@ def open_target(target: str) -> int:
         return REFUSED
 
 
+def apply_selected_root(raw_path: str, pref_file: Path | None = None) -> tuple[int, dict[str, Any]]:
+    norm = normalize_root(raw_path)
+    if not norm:
+        return REFUSED, {"status": "error", "message": "Folder path cannot be empty."}
+    target = Path(norm)
+    if not target.is_dir():
+        return REFUSED, {"status": "error", "message": f"Folder does not exist: {target}"}
+    resolved = target.resolve()
+    try:
+        save_prefs({"root": str(resolved)}, pref_file)
+    except OSError as exc:
+        return REFUSED, {"status": "error", "message": f"Could not save Basalt folder: {exc}"}
+    cfg_ok = config_path_for(resolved).is_file()
+    eng_ok = engine_path_for(resolved).is_file()
+    warning = ""
+    if not cfg_ok and not eng_ok:
+        warning = (
+            f"Saved {resolved}, but neither bin/basalt nor basalt_config.json was found there."
+        )
+    return OK, {
+        "status": "selected",
+        "root": str(resolved),
+        "configExists": cfg_ok,
+        "engineExists": eng_ok,
+        "warning": warning,
+    }
+
+
+def pick_folder_interactive(initial: Path, which_fn=shutil.which, run_fn=subprocess.run) -> tuple[int, dict[str, Any]]:
+    start = str(initial if initial.is_dir() else Path.home())
+    commands: list[tuple[str, list[str]]] = [
+        ("zenity", ["zenity", "--file-selection", "--directory", "--title=Select Basalt installation folder", f"--filename={start}/"]),
+        ("kdialog", ["kdialog", "--getexistingdirectory", start, "--title", "Select Basalt installation folder"]),
+        ("yad", ["yad", "--file", "--directory", "--title=Select Basalt installation folder", f"--filename={start}/"]),
+    ]
+    chosen_cmd: list[str] | None = None
+    for binary, cmd in commands:
+        if which_fn(binary):
+            chosen_cmd = cmd
+            break
+    if chosen_cmd is None:
+        return NO_PICKER, {"status": "no-picker", "message": "No desktop folder picker installed."}
+
+    try:
+        proc = run_fn(chosen_cmd, capture_output=True, text=True, check=False)
+    except OSError:
+        return NO_PICKER, {"status": "no-picker", "message": "Could not launch desktop folder picker."}
+
+    if proc.returncode != 0:
+        return OK, {"status": "cancelled"}
+    picked = (proc.stdout or "").strip().splitlines()
+    if not picked or not picked[0].strip():
+        return OK, {"status": "cancelled"}
+    return apply_selected_root(picked[0].strip())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Basalt Tray Linux helper")
-    parser.add_argument("--root", default="", help="Basalt installation directory (overrides BASALT_TRAY_ROOT)")
+    parser.add_argument("--root", default="", help="Basalt installation directory (overrides saved folder & BASALT_TRAY_ROOT)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("config-info", help="Print resolved root, config path, port, models, and logs directory as JSON")
+    sub.add_parser("config-info", help="Print resolved root, config path, port, models, view pref, and logs directory as JSON")
 
     p_status = sub.add_parser("status", help="Poll Basalt /v1/models and /metrics")
     p_status.add_argument("--waybar", action="store_true", help="Emit Waybar custom-module JSON")
@@ -747,12 +888,21 @@ def main(argv: list[str] | None = None) -> int:
     p_unload = sub.add_parser("unload", help="Unload a model alias without stopping the server")
     p_unload.add_argument("alias", help="Model alias to unload")
 
+    p_set_root = sub.add_parser("set-root", help="Save the Basalt installation directory to XDG config")
+    p_set_root.add_argument("path", help="Absolute or ~-prefixed path to the Basalt directory")
+
+    sub.add_parser("pick-folder", help="Choose the Basalt directory with a desktop folder picker and save it")
+
+    p_set_view = sub.add_parser("set-view", help="Persist preferred panel view (simple or advanced)")
+    p_set_view.add_argument("view", choices=("simple", "advanced"))
+
     sub.add_parser("open-web", help="Open Basalt Web UI in default browser")
     sub.add_parser("open-config", help="Open basalt_config.json with xdg-open")
     sub.add_parser("open-logs", help="Open Basalt logs directory with xdg-open")
 
     args = parser.parse_args(argv)
-    root = resolve_install_root(args.root)
+    prefs = load_prefs()
+    root, root_source = resolve_install_root_with_source(args.root)
     cfg_path = config_path_for(root)
     eng_path = engine_path_for(root)
     cfg = read_config(root)
@@ -764,6 +914,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "config-info":
         info = {
             "root": str(root),
+            "rootSource": root_source,
             "configPath": str(cfg_path),
             "enginePath": str(eng_path),
             "logDir": str(logs),
@@ -771,9 +922,30 @@ def main(argv: list[str] | None = None) -> int:
             "models": model_aliases_from_config(cfg),
             "configExists": cfg_path.is_file(),
             "engineExists": eng_path.is_file(),
+            "advanced": bool(prefs.get("advanced", False)),
+            "hasSavedView": isinstance(prefs.get("advanced"), bool),
         }
         print(json.dumps(info))
         return OK
+
+    if args.cmd == "set-root":
+        code, payload = apply_selected_root(args.path)
+        print(json.dumps(payload))
+        return code
+
+    if args.cmd == "pick-folder":
+        code, payload = pick_folder_interactive(root)
+        print(json.dumps(payload))
+        return code
+
+    if args.cmd == "set-view":
+        try:
+            save_prefs({"advanced": args.view == "advanced"})
+            print(json.dumps({"ok": True, "advanced": args.view == "advanced"}))
+            return OK
+        except OSError as exc:
+            print(json.dumps({"ok": False, "message": str(exc)}))
+            return REFUSED
 
     if args.cmd == "status":
         status = poll_status(port, client)

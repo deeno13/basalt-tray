@@ -21,6 +21,8 @@ priv const STOP_EXIT: u32 = 6
 priv const CONFIG: u32 = 8
 priv const LOGS: u32 = 9
 priv const EXIT: u32 = 10
+priv const FOLDER: u32 = 11
+priv const AUTOSTART: u32 = 12
 priv const FIRST_MODEL: u32 = 100
 
 priv const ITEM_DISABLED: u32 = 1
