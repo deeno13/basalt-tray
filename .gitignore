@@ -8,3 +8,5 @@ build/
 .env
 .env.*
 basalt_config.json
+__pycache__/
+*.pyc

@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.deeno13.basalt-tray",
+  "name": "Basalt Tray",
+  "version": "0.1.0",
+  "author": "deeno13",
+  "license": "MIT",
+  "description": "Live inference telemetry, model switching, and safe local server control for Basalt and Basalt-Ada.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "linux/omarchy/BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Basalt Tray",
+    "description": "Monitor Basalt decode/prefill speeds and memory, switch models, and control your local server.",
+    "category": "System",
+    "aliases": [
+      "basalt",
+      "basalt-ada",
+      "llm",
+      "inference",
+      "gpu"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "installRoot": "",
+      "pollIntervalSec": 3,
+      "barDisplay": "icon",
+      "defaultView": "simple"
+    },
+    "schema": [
+      {
+        "key": "installRoot",
+        "type": "string",
+        "label": "Basalt install folder",
+        "defaultValue": "",
+        "description": "Absolute path to Basalt or Basalt-Ada (leave blank to use BASALT_TRAY_ROOT or auto-detect)."
+      },
+      {
+        "key": "pollIntervalSec",
+        "type": "integer",
+        "label": "Poll interval (seconds)",
+        "min": 1,
+        "max": 30,
+        "step": 1,
+        "defaultValue": 3
+      },
+      {
+        "key": "barDisplay",
+        "type": "enum",
+        "label": "Bar display",
+        "options": [
+          "icon",
+          "rate",
+          "vram"
+        ],
+        "defaultValue": "icon",
+        "description": "Show only the status emblem, or pair it with live decode tok/s or VRAM percent."
+      },
+      {
+        "key": "defaultView",
+        "type": "enum",
+        "label": "Default panel view",
+        "options": [
+          "simple",
+          "advanced"
+        ],
+        "defaultValue": "simple"
+      }
+    ]
+  }
+}

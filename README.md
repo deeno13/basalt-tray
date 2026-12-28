@@ -8,13 +8,13 @@
 <h1 align="center">Basalt Tray</h1>
 
 <p align="center">
-  A lightweight Windows system tray companion for <a href="https://github.com/jesdga95/basalt">Basalt</a> and <a href="https://github.com/KurrynDev13/Basalt-Ada">Basalt-Ada</a>.<br>
-  Monitor inference speeds and memory, switch models, and control your local server from the notification area.
+  A lightweight system tray &amp; menu-bar companion for <a href="https://github.com/jesdga95/basalt">Basalt</a> and <a href="https://github.com/KurrynDev13/Basalt-Ada">Basalt-Ada</a> on Windows and Linux (Omarchy &amp; Waybar).<br>
+  Monitor inference speeds and memory, switch models, and control your local server from your desktop bar.
 </p>
 
 <p align="center">
   <a href="https://github.com/deeno13/basalt-tray/releases/latest"><img src="https://img.shields.io/github/v/release/deeno13/basalt-tray?style=flat-square" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20(Omarchy)-0078D6?style=flat-square" alt="Windows x64 and Linux (Omarchy)">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -55,6 +55,26 @@ The top layer of the notification icon reflects your server at a glance (hover f
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/status-loaded-dark.png"><img src="docs/img/status-loaded-light.png" width="22" alt="Loaded"></picture> | **Loaded** | A model is loaded and ready for inference |
 
 ## Quick start
+
+### Linux — Omarchy (4.5 / 4.6+)
+
+**Dependencies:** Omarchy 4.5 / 4.6+ (`omarchy-shell`), Python 3 (stdlib only), `xdg-open`, and a local [Basalt](https://github.com/jesdga95/basalt) or [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) installation.
+
+```bash
+omarchy plugin add https://github.com/deeno13/basalt-tray.git --enable
+```
+
+Left-click the bar emblem to open the telemetry & model-switcher panel; right-click to open the Basalt Web UI. Configure `installRoot`, `pollIntervalSec`, `barDisplay` (`icon` | `rate` | `vram`), or `defaultView` (`simple` | `advanced`) in your Omarchy widget settings.
+
+To remove the plugin:
+
+```bash
+omarchy plugin remove io.github.deeno13.basalt-tray
+```
+
+See [docs/linux.md](docs/linux.md) and [linux/waybar/README.md](linux/waybar/README.md) for Waybar integration, local plugin validation, and the cross-distro Linux roadmap.
+
+### Windows
 
 **Prerequisites:** Windows 10/11 x64 and a working local installation of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) (or [Basalt](https://github.com/jesdga95/basalt)).
 
