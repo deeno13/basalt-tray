@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/deeno13/basalt-tray/releases/latest"><img src="https://img.shields.io/github/v/release/deeno13/basalt-tray?style=flat-square" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT License"></a>
 </p>
