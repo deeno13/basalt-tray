@@ -1,0 +1,122 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+env:
+  BLOOD_VERSION: "0.0.25"
+  BLOOD_SHA256: "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\blood-0.0.25
+          key: blood-0.0.25-windows-x86_64
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          $url = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:BLOOD_SHA256) {
+            throw "Blood SHA-256 mismatch: expected $env:BLOOD_SHA256, got $actual"
+          }
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\blood-0.0.25" -Force
+          Remove-Item $zip
+
+      - name: Configure toolchain paths
+        shell: pwsh
+        run: |
+          $bloodBin = (Get-ChildItem -Path "$env:RUNNER_TEMP\blood-0.0.25" -Filter "blood.exe" -Recurse | Select-Object -First 1).DirectoryName
+          if (-not $bloodBin) { throw "blood.exe not found after extraction" }
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path "$llvmBin\clang.exe")) {
+            $llvmBin = (Get-Command clang.exe).Source | Split-Path -Parent
+          }
+          "$bloodBin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "$llvmBin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "BLOOD_CC=$llvmBin\clang.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Verify before packaging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          blood check
+          blood lint
+          blood test --release
+          clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\callbacks.c -o "$env:RUNNER_TEMP\tray-callbacks.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus -lole32
+          & "$env:RUNNER_TEMP\tray-callbacks.exe"
+          clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\layout.c -o "$env:RUNNER_TEMP\tray-layout.exe" -luser32
+          & "$env:RUNNER_TEMP\tray-layout.exe"
+
+      - name: Build and package release archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = $env:GITHUB_REF_NAME
+          $stage = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\stage"
+          $dist = New-Item -ItemType Directory -Force "dist"
+          blood build --release --opt z -o "$($stage.FullName)\basalt-tray.exe"
+          Copy-Item "LICENSE" "$($stage.FullName)\"
+          Copy-Item -Recurse "notices" "$($stage.FullName)\notices"
+
+          $zipName = "basalt-tray-$tag-windows-x64.zip"
+          $zipPath = Join-Path $dist.FullName $zipName
+          Compress-Archive -Path "$($stage.FullName)\*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Set-Content -NoNewline (Join-Path $dist.FullName "SHA256SUMS.txt")
+          "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ZIP_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/${{ env.ZIP_NAME }}
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $notes = @"
+          ### Installation
+          1. Download and extract ``$env:ZIP_NAME`` (includes ``basalt-tray.exe``, ``LICENSE``, and ``notices/``).
+          2. Run ``basalt-tray.exe``. It automatically finds Basalt if placed in the same folder or installed in ``C:\Basalt-Ada`` / ``C:\Basalt``; otherwise use **More -> Choose Basalt folder...**.
+          3. Left-click the tray icon for the Web UI, or right-click for the live panel.
+
+          ### Verification
+          ``````
+          $env:ZIP_SHA256  $env:ZIP_NAME
+          ``````
+
+          This archive includes a GitHub build provenance attestation:
+          ``````powershell
+          gh attestation verify $env:ZIP_NAME -R ${{ github.repository }}
+          ``````
+          "@
+          gh release create $tag "dist\$env:ZIP_NAME" "dist\SHA256SUMS.txt" `
+            --title "Basalt Tray $tag" `
+            --generate-notes `
+            --notes $notes

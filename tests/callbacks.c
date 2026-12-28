@@ -81,8 +81,12 @@ int main(void) {
     assert(!panel.list.open && !IsWindowVisible(panel.button[ROW]));
     assert(panel_proc(panel.window, WM_COMMAND, MORE+1, 0) == 0);
     assert(tray_next() == SHOW_COMMANDS);
-    tray_list(SHOW_COMMANDS, (Row[]){ { STOP, ITEM_DISABLED, 0 }, { CONFIG, ITEM_GROUP, 12 } }, 2, L"Stop server\0Open config");
+    tray_list(SHOW_COMMANDS, (Row[]){ { STOP, ITEM_DISABLED, 0 }, { CONFIG, ITEM_GROUP, 12 }, { AUTOSTART, ITEM_CHECKED, 24 } }, 3,
+              L"Stop server\0Open config\0Start with Windows");
     assert(GetFocus() == panel.button[ROW+1]);
+    wchar_t text[64] = {0};
+    GetWindowTextW(panel.button[ROW+2], text, ARRAYSIZE(text));
+    assert(!wcscmp(text, L"Start with Windows, enabled"));
     // Enter runs a command once. The repeats of a held key do nothing.
     SetWindowLongPtrW(panel.window, GWLP_WNDPROC, (LONG_PTR)panel_proc);
     SetWindowLongPtrW(panel.button[ROW+1], GWLP_ID, ROW+2);

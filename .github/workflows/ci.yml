@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.25"
+  BLOOD_SHA256: "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\blood-0.0.25
+          key: blood-0.0.25-windows-x86_64
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          $url = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:BLOOD_SHA256) {
+            throw "Blood SHA-256 mismatch: expected $env:BLOOD_SHA256, got $actual"
+          }
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\blood-0.0.25" -Force
+          Remove-Item $zip
+
+      - name: Configure toolchain paths
+        shell: pwsh
+        run: |
+          $bloodBin = (Get-ChildItem -Path "$env:RUNNER_TEMP\blood-0.0.25" -Filter "blood.exe" -Recurse | Select-Object -First 1).DirectoryName
+          if (-not $bloodBin) { throw "blood.exe not found after extraction" }
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path "$llvmBin\clang.exe")) {
+            $llvmBin = (Get-Command clang.exe).Source | Split-Path -Parent
+          }
+          "$bloodBin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "$llvmBin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "BLOOD_CC=$llvmBin\clang.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Check, lint, and test Blood
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          blood check
+          blood lint
+          blood test --release
+
+      - name: Compile and run C tests and tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\callbacks.c -o "$env:RUNNER_TEMP\tray-callbacks.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus -lole32
+          & "$env:RUNNER_TEMP\tray-callbacks.exe"
+          clang.exe -Wall -Wextra -Werror -fuse-ld=lld tests\layout.c -o "$env:RUNNER_TEMP\tray-layout.exe" -luser32
+          & "$env:RUNNER_TEMP\tray-layout.exe"
+          clang.exe -O2 -Wall -Wextra -Werror -fuse-ld=lld tools\sheet.c -o "$env:RUNNER_TEMP\tray-sheet.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus -lole32
+          clang.exe -O2 -Wall -Wextra -Werror -fuse-ld=lld tools\demo.c -o "$env:RUNNER_TEMP\tray-demo.exe" -luser32 -lshell32 -lgdi32 -liphlpapi -ladvapi32 -lgdiplus -lole32
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          blood build --release --opt z -o "$env:RUNNER_TEMP\basalt-tray.exe"
+          Get-Item "$env:RUNNER_TEMP\basalt-tray.exe" | Select-Object Name, Length

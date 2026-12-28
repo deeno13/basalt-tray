@@ -27,6 +27,7 @@ test "contract.h and contract.blood hold the same names and values" {
                           ("OPEN_WEB", OPEN_WEB), ("SHOW_MODELS", SHOW_MODELS), ("SHOW_COMMANDS", SHOW_COMMANDS),
                           ("COMMAND", COMMAND), ("START", START), ("STOP", STOP), ("LOAD", LOAD), ("UNLOAD", UNLOAD),
                           ("STOP_EXIT", STOP_EXIT), ("CONFIG", CONFIG), ("LOGS", LOGS), ("EXIT", EXIT),
+                          ("FOLDER", FOLDER), ("AUTOSTART", AUTOSTART),
                           ("FIRST_MODEL", FIRST_MODEL), ("ITEM_DISABLED", ITEM_DISABLED), ("ITEM_GROUP", ITEM_GROUP),
                           ("ITEM_CHECKED", ITEM_CHECKED), ("OFF", OFF), ("IDLE", IDLE), ("LOADED", LOADED)] {
         want.push("$name=$value\n")

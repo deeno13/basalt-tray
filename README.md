@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/deeno13/basalt-tray/releases/latest"><img src="https://img.shields.io/github/v/release/deeno13/basalt-tray?style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/deeno13/basalt-tray/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/deeno13/basalt-tray/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT License"></a>
 </p>
@@ -22,7 +23,7 @@
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#themes-and-views">Themes &amp; views</a> ·
-  <a href="#configuration">Configuration</a> ·
+  <a href="#trust-and-privacy">Trust &amp; privacy</a> ·
   <a href="#compatibility">Compatibility</a> ·
   <a href="#building-from-source">Build from source</a>
 </p>
@@ -40,8 +41,8 @@ Basalt Tray connects to a separate local installation of Basalt or Basalt-Ada an
 
 - **Live inference telemetry** — Glance at decode and prefill speeds (`tok/s`) alongside hexagonal VRAM and system RAM meters. Expand to **Advanced** for rolling 40-poll charts of decode, prefill, GPU and CPU utilization, plus GPU temperature, power draw against limit, queued requests, KV context usage, cache reuse, and total requests served.
 - **Two-click model switching** — Pick any model alias from your `basalt_config.json` to load, swap, or unload directly from the panel. Loading a model starts the lazy server automatically if it isn't running yet.
-- **Instant Web UI & server control** — Left-click the tray icon to open the Basalt Web UI; right-click for the live panel, server start/stop, config file, logs folder, or exiting the tray without stopping the server.
-- **Native Windows craft** — Drawn locally with Win32 (no browser runtime), automatically follows Windows dark/light themes, per-monitor DPI scaling, keyboard navigation, and Windows reduced-motion settings.
+- **Zero-terminal setup** — Automatically finds your Basalt folder (or pick it in Explorer via **More → Choose Basalt folder…**), and toggle **More → Start with Windows** with one click.
+- **Native Windows craft** — Drawn locally with Win32 (~320 KB, no browser runtime), automatically follows Windows dark/light themes, per-monitor DPI scaling, keyboard navigation, and Windows reduced-motion settings.
 - **Local and cautious** — Talks strictly over `127.0.0.1` and verifies the exact Basalt server process before stopping it.
 
 ### Tray icon states
@@ -58,10 +59,15 @@ The top layer of the notification icon reflects your server at a glance (hover f
 
 **Prerequisites:** Windows 10/11 x64 and a working local installation of [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) (or [Basalt](https://github.com/jesdga95/basalt)).
 
-1. **Get `basalt-tray.exe`** — Download the latest archive from [Releases](https://github.com/deeno13/basalt-tray/releases) (or [build from source](#building-from-source)).
-2. **Launch the tray** — Run `basalt-tray.exe`. Starting the tray only polls your server; it won't launch or load anything until you ask.
-   - By default it looks for `bin\basalt.exe` and `basalt_config.json` under `C:\Basalt-Ada`. If you installed elsewhere, set `BASALT_TRAY_ROOT` (see [Configuration](#configuration)).
-3. **Click the tray icon** — **Left-click** to open the Basalt Web UI (`http://127.0.0.1:8080/` by default), or **right-click** to open the live panel.
+1. **Download** the latest `basalt-tray-v*-windows-x64.zip` from [Releases](https://github.com/deeno13/basalt-tray/releases) and extract it anywhere (or right inside your Basalt folder).
+2. **Run `basalt-tray.exe`.** Starting the tray only checks your server; it never launches or loads anything until you ask.
+   - If your Basalt installation isn't in the same folder, `C:\Basalt-Ada`, or `C:\Basalt`, right-click the tray icon and choose **More → Choose Basalt folder…** to select it once.
+3. **Use from the notification area:**
+   - **Left-click** the tray icon to open the Basalt Web UI (`http://127.0.0.1:8080/` by default).
+   - **Right-click** the tray icon to open the live panel, switch models, or toggle **More → Start with Windows**.
+
+> [!NOTE]
+> **Windows SmartScreen:** Because releases are currently unsigned indie binaries, Windows may show *"Windows protected your PC"* on first launch. Every release starting from `v0.2.0` is built directly from this public repository by GitHub Actions with `SHA256SUMS.txt` and verifiable [build provenance attestations](#trust-and-privacy).
 
 ## Themes and views
 
@@ -71,35 +77,12 @@ Basalt Tray follows your Windows app theme automatically and remembers whether y
   <img src="docs/img/themes.png" alt="Basalt Tray in Windows dark mode (Advanced view) and light mode (model switcher open)" width="760">
 </p>
 
-## Configuration
+## Configuration & tips
 
-### Custom install location
-
-If Basalt-Ada (or Basalt) is not installed in `C:\Basalt-Ada`, set `BASALT_TRAY_ROOT` to the absolute installation folder before launching the tray:
-
-```powershell
-$env:BASALT_TRAY_ROOT = 'C:\Program Files\Basalt-Ada'
-.\basalt-tray.exe
-```
-
-If you start the tray automatically at sign-in, set `BASALT_TRAY_ROOT` as a Windows user environment variable so it applies across sessions. Keep your local config and logs outside this repository.
-
-### Port detection & telemetry notes
-
-- **Server port:** Read from `server.port` in `basalt_config.json` on each poll, command, and Web UI launch (falls back to `8080` if missing or unreadable). Connections always use `127.0.0.1`, regardless of the server's bind address.
-- **Rates:** Decode and prefill show live throughput when active, or the most recent usable request labeled **Last** (prefill requires at least 512 new prompt tokens; a dash means no reading yet).
-- **Multi-GPU systems:** VRAM, power, and power limits are summed across GPUs, while utilization and temperature report the highest GPU.
-
-### Start with Windows (optional)
-
-Press `Win + R`, run `shell:startup`, and place a shortcut to `basalt-tray.exe` in the folder that opens.
-
-<details>
-<summary>Alternative: register via Windows Registry (<code>HKCU\...\Run</code>)</summary>
-
-Create a string value named `BasaltAdaTray` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` with its data set to the full path of `basalt-tray.exe` in double quotes. Delete that value to disable automatic startup.
-
-</details>
+- **Basalt folder:** Automatically resolved in order — saved folder from **More → Choose Basalt folder…**, the folder containing `basalt-tray.exe`, `C:\Basalt-Ada`, or `C:\Basalt`.
+- **Start with Windows:** Toggle **More → Start with Windows** (adds or removes a standard per-user sign-in entry for `basalt-tray.exe`).
+- **Server port:** Automatically read from `server.port` in `basalt_config.json` on each poll, command, and Web UI launch (falls back to `8080` if missing or unreadable).
+- **Rates & multi-GPU:** Decode and prefill show live throughput when active, or the most recent usable request labeled **Last** (prefill requires at least 512 new prompt tokens; a dash means no reading yet). On multi-GPU systems, VRAM, power, and power limits are summed across GPUs, while utilization and temperature report the highest GPU.
 
 ### Keyboard navigation
 
@@ -110,6 +93,25 @@ Create a string value named `BasaltAdaTray` under `HKCU\Software\Microsoft\Windo
 | `Esc` | Close an open list, then close the panel |
 
 Clicking outside the panel also dismisses it. Turning off **Animation effects** in Windows Settings disables panel motion.
+
+<details>
+<summary>Advanced: override the Basalt folder via environment variable</summary>
+
+For scripts or testing multiple installations, setting `BASALT_TRAY_ROOT` overrides the saved and auto-detected folder for that session:
+
+```powershell
+$env:BASALT_TRAY_ROOT = 'C:\Program Files\Basalt-Ada'
+.\basalt-tray.exe
+```
+
+</details>
+
+## Trust and privacy
+
+- **No admin rights, no drivers, no background services:** Runs as a normal Windows user process.
+- **Zero telemetry and strictly local:** Connects only to `127.0.0.1` with proxies and HTTP redirects disabled. It never phones home or sends data off your machine.
+- **Clean removal:** Uncheck **More → Start with Windows**, exit the tray, and delete the extracted folder.
+- **Verifiable builds:** Release archives include `SHA256SUMS.txt` and GitHub build provenance attestations (`gh attestation verify <archive>.zip -R deeno13/basalt-tray`), or you can compile the executable yourself from this repository.
 
 ## Compatibility
 
@@ -127,10 +129,10 @@ The tray expects the local API and Web UI on the same port without authenticatio
 <summary>How Basalt Tray communicates with the server</summary>
 
 - **Polling:** Every 3 seconds, a background worker requests `GET /v1/models` and (best-effort) `GET /metrics`. Only `data[].status.value == "loaded"` marks an alias active. A second worker runs commands without blocking the UI.
-- **Starting the server:** **Start server** launches `bin\basalt.exe serve --config <absolute config path> --lazy` in your install directory. Server output is logged to `%USERPROFILE%\.cache\basalt\tray-server.log` alongside Basalt's engine logs.
+- **Starting the server:** **Start server** launches `bin\basalt.exe serve --config <absolute config path> --lazy` in your Basalt folder. Server output is logged to `%USERPROFILE%\.cache\basalt\tray-server.log` alongside Basalt's engine logs.
 - **Loading & unloading:** Sends `POST /v1/load` and `POST /v1/unload` with `{"model":"<alias>"}`. Unloading keeps the listener running.
 - **Stopping the server safely:** Because this Basalt release has no HTTP shutdown route, **Stop server** verifies a matching local Python `-m serve.server` process with your installation's engine and config arguments. It requests unload, sends `POST /pause` with `{"unload":true}`, waits for confirmation, and only then terminates the verified listener. If pause or stop fails, it sends `POST /wake` with `{}` to resume admission; unverified listeners are left untouched.
-- **Preferences & single instance:** Remembers Simple vs. Advanced in `HKCU\Software\BasaltTray\Advanced`, and enforces one tray instance per Windows session.
+- **Preferences & single instance:** Stores view and folder preferences under `HKCU\Software\BasaltTray`, optional sign-in startup under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\BasaltAdaTray`, and enforces one tray instance per Windows session.
 
 </details>
 

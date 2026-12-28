@@ -61,9 +61,9 @@ static void save(const wchar_t *folder, const wchar_t *name, int height) {
 static void open(int kind) {
     static const wchar_t models[] = L"Example-35B-A3B Long-Name-LoRA NVFP4\0Example-35B-A3B Base NVFP4\0"
                                     L"Sample-30B STQ-2.00bpw\0Unload model";
-    static const wchar_t commands[] = L"Stop server\0Open config\0Open logs folder\0Exit tray, keep server\0Stop server and exit";
+    static const wchar_t commands[] = L"Stop server\0Open config\0Open logs folder\0Choose Basalt folder...\0Start with Windows\0Exit tray, keep server\0Stop server and exit";
     Row model_rows[] = { {FIRST_MODEL,ITEM_CHECKED,0}, {FIRST_MODEL+1,0,0}, {FIRST_MODEL+2,0,0}, {UNLOAD,ITEM_GROUP,0} };
-    Row command_rows[] = { {STOP,0,0}, {CONFIG,ITEM_GROUP,0}, {LOGS,0,0}, {EXIT,ITEM_GROUP,0}, {STOP_EXIT,0,0} };
+    Row command_rows[] = { {STOP,0,0}, {CONFIG,ITEM_GROUP,0}, {LOGS,0,0}, {FOLDER,0,0}, {AUTOSTART,ITEM_CHECKED,0}, {EXIT,ITEM_GROUP,0}, {STOP_EXIT,0,0} };
     BOOL model = kind == MODELS;
     Row *rows = model ? model_rows : command_rows;
     const wchar_t *labels = model ? models : commands;
