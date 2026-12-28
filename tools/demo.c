@@ -94,7 +94,7 @@ static void export_icons(const wchar_t *folder) {
         COLORREF green = l ? RGB(88, 111, 20) : RGB(163, 184, 75);
 
         swprintf_s(path, MAX_PATH, L"%ls\\logo-%ls.png", folder, mode);
-        save_icon_png(path, 128, green, rest);
+        save_icon_png(path, 128, ember, rest);
         swprintf_s(path, MAX_PATH, L"%ls\\status-off-%ls.png", folder, mode);
         save_icon_png(path, 48, gray, gray);
         swprintf_s(path, MAX_PATH, L"%ls\\status-idle-%ls.png", folder, mode);
