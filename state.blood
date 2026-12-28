@@ -152,6 +152,7 @@ priv fn model_items(state: State, choices: Vec<Preset>) -> Vec<Item> {
 /// The More list. Only commands that apply to the current state are offered.
 priv fn command_items(state: State, autostart: bool) -> Vec<Item> {
     let off: u32 = if state.pending != 0 { ITEM_DISABLED } else { 0 }
+    let stopped = state.phase is .Stopped
     let items = [
         if color(state) == OFF { Item { id: START, flags: off, label: "Start server" } }
         else { Item { id: STOP, flags: off, label: "Stop server" } },
@@ -159,9 +160,9 @@ priv fn command_items(state: State, autostart: bool) -> Vec<Item> {
         Item { id: LOGS, label: "Open logs folder" },
         Item { id: FOLDER, flags: off, label: "Choose Basalt folder..." },
         Item { id: AUTOSTART, flags: if autostart { ITEM_CHECKED } else { 0 }, label: "Start with Windows" },
-        Item { id: EXIT, flags: ITEM_GROUP, label: "Exit tray, keep server" },
+        Item { id: EXIT, flags: ITEM_GROUP, label: if stopped { "Exit" } else { "Exit tray, keep server" } },
     ]
-    if !(state.phase is .Stopped) { items.push(Item { id: STOP_EXIT, flags: off, label: "Stop server and exit" }) }
+    if !stopped { items.push(Item { id: STOP_EXIT, flags: off, label: "Stop server and exit" }) }
     items
 }
 
