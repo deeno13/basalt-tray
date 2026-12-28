@@ -15,7 +15,31 @@ env:
   BLOOD_SHA256: "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
 
 jobs:
+  verify-linux:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify Linux helper and Omarchy plugin
+        run: |
+          python3 -m py_compile linux/basalt-ctl.py
+          python3 -m unittest -v linux/tests/test_basalt_ctl.py
+          node --test linux/tests/test_basalt_model.mjs
+          node --input-type=module - <<'JS'
+          import fs from "node:fs";
+          const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+          const expected = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+          if (manifest.version !== expected) {
+            throw new Error(`manifest.json version (${manifest.version}) does not match tag (${expected})`);
+          }
+          if (!fs.existsSync("preview.png")) throw new Error("missing root preview.png");
+          JS
+
   release:
+    needs: verify-linux
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -102,11 +126,19 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $notes = @"
           ### Installation
+
+          #### Linux — Omarchy (4.5 / 4.6+)
+          ``````bash
+          omarchy plugin add https://github.com/deeno13/basalt-tray.git --enable
+          ``````
+          See [docs/linux.md](https://github.com/deeno13/basalt-tray/blob/$tag/docs/linux.md) for Omarchy widget settings and Waybar integration.
+
+          #### Windows (x64)
           1. Download and extract ``$env:ZIP_NAME`` (includes ``basalt-tray.exe``, ``LICENSE``, and ``notices/``).
           2. Run ``basalt-tray.exe``. It automatically finds Basalt if placed in the same folder or installed in ``C:\Basalt-Ada`` / ``C:\Basalt``; otherwise use **More -> Choose Basalt folder...**.
           3. Left-click the tray icon for the Web UI, or right-click for the live panel.
 
-          ### Verification
+          ### Verification (Windows archive)
           ``````
           $env:ZIP_SHA256  $env:ZIP_NAME
           ``````
