@@ -141,3 +141,95 @@ test("locale number formatting hook flows through formatRate, formatGib, formatA
   assert.ok(tip.includes("VRAM 6,0/12,0 GiB"));
   assert.ok(tip.includes("13,1 tok/s"));
 });
+
+test("parseStatusPayload converts basalt-ctl status JSON, flags oversize/timeout errors, and sanitizes messages", () => {
+  const okPayload = Model.parseStatusPayload(JSON.stringify({
+    code: 0,
+    metrics_code: 0,
+    phase: "loaded",
+    loaded: "Qwen4",
+    port: 9123,
+    message: "",
+    figures: {
+      name: "Qwen4",
+      ok: true,
+      vram_used: 4 * Model.GIB,
+      vram_total: 12 * Model.GIB,
+      ram_used: 8 * Model.GIB,
+      ram_total: 32 * Model.GIB,
+      decode: 47.4,
+      prefill: 1500,
+      gpu: 82,
+      cpu: 19,
+      temperature: 61,
+      watts: 110,
+      watts_cap: 220,
+      queued: 0,
+      decode_last: false,
+      prefill_last: true,
+      context: 1024,
+      context_cap: 32768,
+      reuse: 50,
+      requests: 12,
+    },
+  }));
+  assert.equal(okPayload.ok, true);
+  assert.equal(okPayload.phase, "loaded");
+  assert.equal(okPayload.loaded, "Qwen4");
+  assert.equal(okPayload.port, 9123);
+  assert.equal(okPayload.errorKey, "");
+  assert.equal(okPayload.figures.ok, true);
+  assert.equal(okPayload.figures.vramUsed, 4);
+  assert.equal(okPayload.figures.vramTotal, 12);
+  assert.equal(okPayload.figures.ramUsed, 8);
+  assert.equal(okPayload.figures.ramTotal, 32);
+  assert.equal(okPayload.figures.decode, 47.4);
+  assert.equal(okPayload.figures.prefillLast, true);
+
+  const oversizeRaw = " ".repeat(Model.MAX_STATUS_CHARS + 1);
+  const oversizeStatus = Model.parseStatusPayload(oversizeRaw);
+  assert.equal(oversizeStatus.ok, false);
+  assert.equal(oversizeStatus.errorKey, "error.responseTooLarge");
+
+  const oversizeModels = Model.parseStatusPayload(JSON.stringify({
+    code: Model.CODE_OVERSIZE,
+    phase: "unavailable",
+    loaded: "",
+    figures: null,
+    message: "<b>Oversized</b> response",
+  }));
+  assert.equal(oversizeModels.ok, true);
+  assert.equal(oversizeModels.phase, "unavailable");
+  assert.equal(oversizeModels.errorKey, "error.responseTooLarge");
+  assert.equal(/<[A-Za-z!/]/.test(oversizeModels.message), false);
+
+  const timeoutMetrics = Model.parseStatusPayload(JSON.stringify({
+    code: Model.CODE_OK,
+    metrics_code: Model.CODE_TIMED_OUT,
+    phase: "loaded",
+    loaded: "Qwen4",
+    figures: { name: "Qwen4", ok: false },
+    message: "",
+  }));
+  assert.equal(timeoutMetrics.ok, true);
+  assert.equal(timeoutMetrics.phase, "loaded");
+  assert.equal(timeoutMetrics.errorKey, "error.pollTimedOut");
+  assert.equal(timeoutMetrics.figures.ok, false);
+});
+
+test("actionDeadlineMs bounds every server action and BarWidget avoids unbounded XHR", () => {
+  assert.ok(Model.actionDeadlineMs("start") > 0);
+  assert.ok(Model.actionDeadlineMs("stop") > 0);
+  assert.ok(Model.actionDeadlineMs("load") > Model.actionDeadlineMs("start"));
+  assert.ok(Model.actionDeadlineMs("unload") > 0);
+  assert.equal(Model.actionDeadlineMs("unknown"), Model.DEFAULT_ACTION_DEADLINE_MS);
+
+  const widgetSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../omarchy/BarWidget.qml"),
+    "utf8",
+  );
+  assert.equal(/\bXMLHttpRequest\b/.test(widgetSrc), false, "BarWidget.qml must not buffer raw responses via XMLHttpRequest");
+  assert.match(widgetSrc, /\bid:\s*statusPoller\b/);
+  assert.match(widgetSrc, /\bid:\s*pollDeadlineTimer\b/);
+  assert.match(widgetSrc, /\bid:\s*actionDeadlineTimer\b/);
+});

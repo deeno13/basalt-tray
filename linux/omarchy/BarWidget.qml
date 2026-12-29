@@ -10,11 +10,12 @@ import "BasaltModel.js" as Model
 //
 // - Left-click toggles the telemetry & model-switcher panel (KeyboardPanel).
 // - Right-click or middle-click opens the local Basalt Web UI directly.
-// - Polls 127.0.0.1:<port>/v1/models and /metrics in-process via XMLHttpRequest
-//   (zero subprocesses per tick) and pauses when the bar is hidden, locked, or
-//   covered by a fullscreen window while the panel is closed.
-// - Delegates detached server launch, /proc-verified safe shutdown, XDG folder
-//   preferences, and native folder picking to linux/basalt-ctl.py.
+// - Polls 127.0.0.1:<port>/v1/models and /metrics via linux/basalt-ctl.py with
+//   streaming response size caps and per-request deadlines (pauses when the bar
+//   is hidden, locked, or covered by a fullscreen window while the panel is closed).
+// - Delegates detached server launch, /proc-verified safe shutdown, bounded
+//   model actions, XDG folder preferences, and native folder picking to
+//   linux/basalt-ctl.py with shell-side watchdog deadlines.
 Panel {
   id: root
   moduleName: "io.github.deeno13.basalt-tray"
@@ -94,6 +95,7 @@ Panel {
   property var cpuHistory: []
 
   property bool _pollInFlight: false
+  property bool _pollErrorActive: false
   property bool _pickingFolder: false
 
   readonly property string ctlScriptPath: {
@@ -182,87 +184,33 @@ Panel {
   }
 
   function pollNow() {
-    if (_pollInFlight) return
+    if (_pollInFlight || statusPoller.running) return
     _pollInFlight = true
-    var activePort = port
-    var req = new XMLHttpRequest()
-    req.timeout = 2500
-    req.onreadystatechange = function() {
-      if (req.readyState !== XMLHttpRequest.DONE) return
-      if (req.status === 0) {
-        _pollInFlight = false
-        phase = "stopped"
-        loadedModel = ""
-        figures = Model.blankFigures("")
-        return
-      }
-      if (req.status !== 200) {
-        _pollInFlight = false
-        phase = "unavailable"
-        loadedModel = ""
-        figures = Model.blankFigures("")
-        return
-      }
-      var body = String(req.responseText || "")
-      if (body.length > Model.MAX_RESPONSE_CHARS) {
-        _pollInFlight = false
-        phase = "unavailable"
-        loadedModel = ""
-        figures = Model.blankFigures("")
-        return
-      }
-      var m = Model.parseModelsResponse(body)
-      if (!m.ok) {
-        _pollInFlight = false
-        phase = "unavailable"
-        loadedModel = ""
-        figures = Model.blankFigures("")
-        return
-      }
-      loadedModel = m.loaded
-      phase = m.loaded ? "loaded" : "idle"
-      fetchMetrics(activePort, m.loaded)
-    }
-    req.open("GET", "http://127.0.0.1:" + activePort + "/v1/models")
-    req.send()
-  }
-
-  function fetchMetrics(activePort, loadedName) {
-    var req = new XMLHttpRequest()
-    req.timeout = 2500
-    req.onreadystatechange = function() {
-      if (req.readyState !== XMLHttpRequest.DONE) return
-      _pollInFlight = false
-      var body = String(req.responseText || "")
-      var nextFigs = (req.status === 200 && body.length <= Model.MAX_RESPONSE_CHARS)
-        ? Model.parseMetrics(body, loadedName)
-        : Model.blankFigures(loadedName)
-      figures = nextFigs
-      decodeHistory = Model.pushSample(
-        decodeHistory,
-        Model.liveSpeedSample(nextFigs, nextFigs.decode, nextFigs.decodeLast)
-      )
-      prefillHistory = Model.pushSample(
-        prefillHistory,
-        Model.liveSpeedSample(nextFigs, nextFigs.prefill, nextFigs.prefillLast)
-      )
-      gpuHistory = Model.pushSample(gpuHistory, nextFigs.ok ? nextFigs.gpu : -1)
-      cpuHistory = Model.pushSample(cpuHistory, nextFigs.ok ? nextFigs.cpu : -1)
-    }
-    req.open("GET", "http://127.0.0.1:" + activePort + "/metrics")
-    req.send()
+    statusPoller._output = ""
+    statusPoller._oversize = false
+    statusPoller._timedOut = false
+    var args = ctlBaseArgs()
+    args.push("status")
+    statusPoller.command = args
+    statusPoller.running = true
+    pollDeadlineTimer.restart()
   }
 
   function runServerAction(cmd, targetAlias) {
     if (pendingCommand !== "" || actionRunner.running) return
+    _pollErrorActive = false
     errorBanner = ""
     pendingCommand = cmd
     pendingTarget = targetAlias || ""
+    actionRunner._output = ""
+    actionRunner._timedOut = false
     var args = ctlBaseArgs()
     args.push(cmd)
     if (targetAlias) args.push(targetAlias)
     actionRunner.command = args
     actionRunner.running = true
+    actionDeadlineTimer.interval = Model.actionDeadlineMs(cmd)
+    actionDeadlineTimer.restart()
   }
 
   function startServer() { runServerAction("start", "") }
@@ -378,14 +326,136 @@ Panel {
     }
   }
 
-  // Runs start / stop / load / unload safely without blocking the shell
+  // Polls /v1/models and /metrics with streaming size limits and deadline caps
+  Process {
+    id: statusPoller
+    property string _output: ""
+    property bool _oversize: false
+    property bool _timedOut: false
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var raw = String(text || "")
+        if (raw.length > Model.MAX_STATUS_CHARS) {
+          statusPoller._oversize = true
+          statusPoller._output = ""
+        } else {
+          statusPoller._output = raw
+        }
+      }
+    }
+    onExited: function(exitCode) {
+      pollDeadlineTimer.stop()
+      pollKillTimer.stop()
+      if (statusPoller._timedOut) {
+        statusPoller._timedOut = false
+        statusPoller._output = ""
+        return
+      }
+      root._pollInFlight = false
+      var raw = statusPoller._output
+      var oversize = statusPoller._oversize
+      statusPoller._output = ""
+      statusPoller._oversize = false
+      if (oversize) {
+        root.phase = "unavailable"
+        root.loadedModel = ""
+        root.figures = Model.blankFigures("")
+        root._pollErrorActive = true
+        root.errorBanner = root.t("error.responseTooLarge")
+        return
+      }
+      var parsed = Model.parseStatusPayload(raw)
+      if (!parsed.ok) {
+        root.phase = "unavailable"
+        root.loadedModel = ""
+        root.figures = Model.blankFigures("")
+        if (parsed.errorKey) {
+          root._pollErrorActive = true
+          root.errorBanner = root.t(parsed.errorKey)
+        } else if (exitCode !== 0) {
+          root._pollErrorActive = true
+          root.errorBanner = root.t("error.requestFailed")
+        }
+        return
+      }
+      if (parsed.port > 0) root.port = parsed.port
+      root.phase = parsed.phase
+      root.loadedModel = parsed.loaded
+      root.figures = parsed.figures
+      if (parsed.phase === "idle" || parsed.phase === "loaded") {
+        root.decodeHistory = Model.pushSample(
+          root.decodeHistory,
+          Model.liveSpeedSample(parsed.figures, parsed.figures.decode, parsed.figures.decodeLast)
+        )
+        root.prefillHistory = Model.pushSample(
+          root.prefillHistory,
+          Model.liveSpeedSample(parsed.figures, parsed.figures.prefill, parsed.figures.prefillLast)
+        )
+        root.gpuHistory = Model.pushSample(root.gpuHistory, parsed.figures.ok ? parsed.figures.gpu : -1)
+        root.cpuHistory = Model.pushSample(root.cpuHistory, parsed.figures.ok ? parsed.figures.cpu : -1)
+      }
+      if (parsed.message) {
+        root._pollErrorActive = true
+        root.errorBanner = parsed.message
+      } else if (parsed.errorKey) {
+        root._pollErrorActive = true
+        root.errorBanner = root.t(parsed.errorKey)
+      } else if (root._pollErrorActive) {
+        root._pollErrorActive = false
+        root.errorBanner = ""
+      }
+    }
+  }
+
+  Timer {
+    id: pollDeadlineTimer
+    interval: Model.POLL_DEADLINE_MS
+    repeat: false
+    onTriggered: {
+      if (!statusPoller.running && !root._pollInFlight) return
+      statusPoller._timedOut = true
+      statusPoller._output = ""
+      if (statusPoller.running) {
+        statusPoller.running = false
+        pollKillTimer.restart()
+      }
+      root._pollInFlight = false
+      root.phase = "unavailable"
+      root.loadedModel = ""
+      root.figures = Model.blankFigures("")
+      root._pollErrorActive = true
+      root.errorBanner = root.t("error.pollTimedOut")
+    }
+  }
+
+  Timer {
+    id: pollKillTimer
+    interval: 1500
+    repeat: false
+    onTriggered: {
+      if (statusPoller.running) statusPoller.signal(9)
+    }
+  }
+
+  // Runs start / stop / load / unload safely with an overall watchdog deadline
   Process {
     id: actionRunner
     property string _output: ""
+    property bool _timedOut: false
     stdout: StdioCollector {
       onStreamFinished: actionRunner._output = String(text || "").slice(0, 8192)
     }
     onExited: function(exitCode) {
+      actionDeadlineTimer.stop()
+      actionKillTimer.stop()
+      if (actionRunner._timedOut) {
+        actionRunner._timedOut = false
+        actionRunner._output = ""
+        root.pendingCommand = ""
+        root.pendingTarget = ""
+        root.pollNow()
+        return
+      }
       var msg = ""
       try {
         var parsed = JSON.parse(actionRunner._output || "{}")
@@ -395,9 +465,39 @@ Panel {
       root.pendingCommand = ""
       root.pendingTarget = ""
       if (exitCode !== 0) {
+        root._pollErrorActive = false
         root.errorBanner = msg || root.t("error.requestFailed")
       }
       root.pollNow()
+    }
+  }
+
+  Timer {
+    id: actionDeadlineTimer
+    interval: Model.DEFAULT_ACTION_DEADLINE_MS
+    repeat: false
+    onTriggered: {
+      if (!actionRunner.running && root.pendingCommand === "") return
+      actionRunner._timedOut = true
+      actionRunner._output = ""
+      if (actionRunner.running) {
+        actionRunner.running = false
+        actionKillTimer.restart()
+      }
+      root.pendingCommand = ""
+      root.pendingTarget = ""
+      root._pollErrorActive = false
+      root.errorBanner = root.t("error.actionTimedOut")
+      root.pollNow()
+    }
+  }
+
+  Timer {
+    id: actionKillTimer
+    interval: 1500
+    repeat: false
+    onTriggered: {
+      if (actionRunner.running) actionRunner.signal(9)
     }
   }
 

@@ -10,12 +10,31 @@ var HISTORY_LIMIT = 41
 
 // Bounds for untrusted local HTTP/file/IPC inputs.
 var MAX_RESPONSE_CHARS = 4 * 1024 * 1024
+var MAX_STATUS_CHARS = 16 * 1024
 var MAX_CONFIG_CHARS = 1 * 1024 * 1024
 var MAX_MODELS = 128
 var MAX_GPUS = 32
 var MAX_REQUESTS = 1000
 var MAX_ALIAS_LEN = 160
 var MAX_ERROR_LEN = 320
+
+// Result codes mirrored from linux/basalt-ctl.py.
+var CODE_OK = 0
+var CODE_UNREACHABLE = 1
+var CODE_REFUSED = 2
+var CODE_OVERSIZE = 13
+var CODE_TIMED_OUT = 14
+
+// Watchdog deadlines (ms) slightly above linux/basalt-ctl.py internal deadlines
+// so the helper reports structured errors first while the shell never hangs.
+var POLL_DEADLINE_MS = 7000
+var DEFAULT_ACTION_DEADLINE_MS = 60000
+var ACTION_DEADLINES_MS = {
+  start: 95000,
+  stop: 50000,
+  load: 185000,
+  unload: 35000
+}
 
 // Complete English fallback table matching linux/omarchy/i18n/en.json.
 // Guarantees raw i18n keys can never render on screen even if a catalog file
@@ -59,6 +78,9 @@ var DEFAULT_STRINGS = {
   "folder.pinnedError": "Basalt folder is pinned in shell.json (installRoot). Clear it there to pick a folder from the panel.",
   "error.requestFailed": "Basalt did not complete the request. Check config and logs.",
   "error.saveFolderFailed": "Could not save Basalt folder.",
+  "error.responseTooLarge": "Basalt returned an oversized response. Check the configured port and server.",
+  "error.actionTimedOut": "Basalt took too long to respond. Controls were unlocked; check the server logs.",
+  "error.pollTimedOut": "Timed out reading Basalt status. Check the configured port and server.",
   "metric.decode": "Decode",
   "metric.lastDecode": "Last decode",
   "metric.prefill": "Prefill",
@@ -172,6 +194,103 @@ function parseConfig(text) {
     return { port: port, models: models }
   } catch (e) {
     return { port: DEFAULT_PORT, models: [] }
+  }
+}
+
+function actionDeadlineMs(cmd) {
+  var key = String(cmd || "")
+  var ms = ACTION_DEADLINES_MS[key]
+  return (typeof ms === "number" && ms > 0) ? ms : DEFAULT_ACTION_DEADLINE_MS
+}
+
+function figuresFromCtl(raw, loadedName) {
+  if (!raw || typeof raw !== "object" || !raw.ok) {
+    return blankFigures(loadedName)
+  }
+  var vramUsedBytes = uintVal(raw.vram_used)
+  var vramTotalBytes = uintVal(raw.vram_total)
+  var ramUsedBytes = uintVal(raw.ram_used)
+  var ramTotalBytes = uintVal(raw.ram_total)
+  return {
+    name: loadedName || "",
+    ok: true,
+    vramUsed: vramUsedBytes >= 0 ? vramUsedBytes / GIB : -1,
+    vramTotal: vramTotalBytes >= 0 ? vramTotalBytes / GIB : -1,
+    ramUsed: ramUsedBytes >= 0 ? ramUsedBytes / GIB : -1,
+    ramTotal: ramTotalBytes >= 0 ? ramTotalBytes / GIB : -1,
+    decode: numVal(raw.decode),
+    prefill: numVal(raw.prefill),
+    gpu: numVal(raw.gpu),
+    cpu: numVal(raw.cpu),
+    temperature: numVal(raw.temperature),
+    watts: numVal(raw.watts),
+    wattsCap: numVal(raw.watts_cap),
+    queued: uintVal(raw.queued),
+    decodeLast: !!raw.decode_last,
+    prefillLast: !!raw.prefill_last,
+    context: uintVal(raw.context),
+    contextCap: uintVal(raw.context_cap),
+    reuse: numVal(raw.reuse),
+    requests: uintVal(raw.requests)
+  }
+}
+
+function parseStatusPayload(text) {
+  if (typeof text !== "string" || text.length === 0) {
+    return { ok: false, phase: "unavailable", loaded: "", figures: blankFigures(""), port: 0, message: "", errorKey: "" }
+  }
+  if (text.length > MAX_STATUS_CHARS) {
+    return {
+      ok: false,
+      phase: "unavailable",
+      loaded: "",
+      figures: blankFigures(""),
+      port: 0,
+      message: "",
+      errorKey: "error.responseTooLarge"
+    }
+  }
+  try {
+    var data = JSON.parse(text)
+    if (!data || typeof data !== "object") {
+      return { ok: false, phase: "unavailable", loaded: "", figures: blankFigures(""), port: 0, message: "", errorKey: "" }
+    }
+    var rawPhase = String(data.phase || "unavailable")
+    var phase = (rawPhase === "stopped" || rawPhase === "unavailable" || rawPhase === "idle" || rawPhase === "loaded")
+      ? rawPhase
+      : "unavailable"
+    var loaded = (typeof data.loaded === "string" && data.loaded.length <= MAX_ALIAS_LEN) ? data.loaded : ""
+    if (phase !== "loaded") loaded = ""
+    var port = (typeof data.port === "number" && Math.floor(data.port) === data.port && data.port >= 1 && data.port <= 65535)
+      ? data.port
+      : 0
+    var code = (typeof data.code === "number") ? data.code : CODE_REFUSED
+    var metricsCode = (typeof data.metrics_code === "number") ? data.metrics_code : CODE_OK
+    var msg = (typeof data.message === "string" && data.message.trim().length > 0)
+      ? sanitizePlainText(data.message, MAX_ERROR_LEN)
+      : ""
+    var errorKey = ""
+    if (code === CODE_OVERSIZE || metricsCode === CODE_OVERSIZE) {
+      errorKey = "error.responseTooLarge"
+    } else if (code === CODE_TIMED_OUT || metricsCode === CODE_TIMED_OUT) {
+      errorKey = "error.pollTimedOut"
+    }
+    var figs = (phase === "idle" || phase === "loaded")
+      ? figuresFromCtl(data.figures, loaded)
+      : blankFigures("")
+    return {
+      ok: true,
+      code: code,
+      metricsCode: metricsCode,
+      phase: phase,
+      loaded: loaded,
+      figures: figs,
+      port: port,
+      message: msg,
+      errorKey: errorKey
+    }
+  } catch (e) {
+    return { ok: false, phase: "unavailable", loaded: "", figures: blankFigures(""), port: 0, message: "", errorKey: "" }
   }
 }
 

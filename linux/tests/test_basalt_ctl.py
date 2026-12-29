@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
+import socket
 import tempfile
+import threading
+import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -341,6 +346,383 @@ class ServerControlStateMachineTests(unittest.TestCase):
         self.assertEqual(wb["class"], "loaded")
         self.assertIn("47.4 t/s", wb["text"])
         self.assertIn("Loaded: Qwen4", wb["tooltip"])
+
+    def test_multi_request_actions_clamp_per_request_timeout_to_remaining_deadline(self):
+        class TimedFake(FakeServer):
+            def __init__(self, step_cost: float, **kw):
+                super().__init__(**kw)
+                self.step_cost = step_cost
+                self.timeouts: list[tuple[str, float | None]] = []
+
+            def request(self, port: int, path: str, body: str = "", timeout: float | None = None):
+                self.timeouts.append((path, timeout))
+                self.clock += self.step_cost
+                return super().request(port, path, body, timeout)
+
+        # load_model shares one overall deadline across ensure_ready + /v1/load
+        fake_load = TimedFake(
+            step_cost=2.0,
+            up=False,
+            boot=1,
+            rows=[row("A", "unloaded")],
+        )
+        code = ctl.load_model(
+            8080,
+            Path("/opt/basalt"),
+            "A",
+            fake_load,
+            fake_load,
+            sleep_fn=fake_load.sleep,
+            now_fn=fake_load.now,
+            deadline_s=10.0,
+        )
+        self.assertEqual(code, ctl.OK)
+        self.assertEqual([p for p, _ in fake_load.timeouts], ["/v1/models", "/v1/models", "/v1/models", "/v1/load"])
+        # After 3 probes * 2.0s + 2 sleeps * 0.5s = 7.0s spent, /v1/load gets <= 3.0s remaining
+        load_timeout = fake_load.timeouts[-1][1]
+        self.assertIsNotNone(load_timeout)
+        self.assertAlmostEqual(load_timeout, 3.0)
+
+        # stop_server shares one overall deadline across /v1/models + N*/v1/unload + /pause + /wake
+        fake_stop = TimedFake(
+            step_cost=3.0,
+            rows=[row("A", "loaded"), row("B", "loaded")],
+            pause='{"unload":"busy"}',
+            wakes=None,
+        )
+        stop_code = ctl.stop_server(
+            8080,
+            Path("/opt/basalt"),
+            fake_stop,
+            fake_stop,
+            sleep_fn=fake_stop.sleep,
+            now_fn=fake_stop.now,
+            deadline_s=8.0,
+        )
+        self.assertEqual(stop_code, ctl.TIMED_OUT)
+        self.assertLessEqual(fake_stop.clock, 9.0)
+        # Second /v1/unload should have had its timeout clamped to remaining <= 2.0s
+        unload_timeouts = [t for p, t in fake_stop.timeouts if p == "/v1/unload"]
+        self.assertEqual(len(unload_timeouts), 2)
+        self.assertLessEqual(unload_timeouts[1], 2.0)
+
+
+def _start_raw_server(handler):
+    """Run a single-purpose loopback TCP server on an ephemeral port."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    srv.settimeout(0.2)
+    port = srv.getsockname()[1]
+    stop_evt = threading.Event()
+    threads: list[threading.Thread] = []
+
+    def accept_loop():
+        while not stop_evt.is_set():
+            try:
+                conn, _ = srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            t = threading.Thread(target=_handle_conn, args=(conn,), daemon=True)
+            threads.append(t)
+            t.start()
+
+    def _handle_conn(conn: socket.socket):
+        try:
+            conn.settimeout(2.0)
+            req = b""
+            while b"\r\n\r\n" not in req and len(req) < 8192:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                req += chunk
+            first_line = req.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+            parts = first_line.split(" ")
+            path = parts[1] if len(parts) >= 2 else "/"
+            handler(conn, path, stop_evt)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    accept_thread = threading.Thread(target=accept_loop, daemon=True)
+    accept_thread.start()
+
+    def close():
+        stop_evt.set()
+        try:
+            srv.close()
+        except OSError:
+            pass
+        accept_thread.join(timeout=2.0)
+        for t in threads:
+            t.join(timeout=1.0)
+
+    return port, close
+
+
+def _send_chunk(conn: socket.socket, data: bytes) -> None:
+    conn.sendall(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
+
+
+class StreamingLimitAndDeadlineRegressionTests(unittest.TestCase):
+    def test_rejects_oversize_content_length_before_reading_body(self):
+        body_bytes_sent = 0
+        declared_size = 64 * 1024 * 1024
+
+        def handler(conn: socket.socket, path: str, stop_evt: threading.Event):
+            nonlocal body_bytes_sent
+            conn.sendall(
+                f"HTTP/1.1 200 OK\r\nContent-Length: {declared_size}\r\nConnection: close\r\n\r\n".encode("ascii")
+            )
+            payload = b"A" * 16384
+            for _ in range(declared_size // len(payload)):
+                if stop_evt.is_set():
+                    break
+                try:
+                    conn.sendall(payload)
+                    body_bytes_sent += len(payload)
+                except OSError:
+                    break
+
+        port, close = _start_raw_server(handler)
+        try:
+            client = ctl.LoopbackClient()
+            code, body = client.request(port, "/v1/models", timeout=2.0, max_bytes=4096, chunk_size=1024)
+            self.assertEqual(code, ctl.OVERSIZE)
+            self.assertEqual(body, "")
+            # Client closed immediately upon seeing Content-Length without draining 64 MiB.
+            self.assertLess(body_bytes_sent, 2 * 1024 * 1024)
+        finally:
+            close()
+
+    def test_rejects_oversize_chunked_slow_drip_without_buffering_all(self):
+        chunks_sent = 0
+        total_chunks = 400  # 200 KiB if fully streamed
+
+        def handler(conn: socket.socket, path: str, stop_evt: threading.Event):
+            nonlocal chunks_sent
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            )
+            piece = b"x" * 512
+            for _ in range(total_chunks):
+                if stop_evt.is_set():
+                    break
+                try:
+                    _send_chunk(conn, piece)
+                    chunks_sent += 1
+                    time.sleep(0.005)
+                except OSError:
+                    break
+            try:
+                conn.sendall(b"0\r\n\r\n")
+            except OSError:
+                pass
+
+        port, close = _start_raw_server(handler)
+        try:
+            client = ctl.LoopbackClient()
+            t0 = time.monotonic()
+            code, body = client.request(port, "/metrics", timeout=5.0, max_bytes=2048, chunk_size=512)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(code, ctl.OVERSIZE)
+            self.assertEqual(body, "")
+            # Stopped right after exceeding 2048 bytes, never buffered anywhere near all 400 chunks.
+            self.assertLess(chunks_sent, 40)
+            self.assertLess(elapsed, 1.5)
+        finally:
+            close()
+
+    def test_accepts_exact_max_bytes_chunked_and_content_length(self):
+        exact = b"z" * 4096
+
+        def handler(conn: socket.socket, path: str, stop_evt: threading.Event):
+            if path == "/chunked":
+                conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                for i in range(0, len(exact), 1024):
+                    _send_chunk(conn, exact[i : i + 1024])
+                conn.sendall(b"0\r\n\r\n")
+            else:
+                conn.sendall(
+                    f"HTTP/1.1 200 OK\r\nContent-Length: {len(exact)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + exact
+                )
+
+        port, close = _start_raw_server(handler)
+        try:
+            client = ctl.LoopbackClient()
+            code1, body1 = client.request(port, "/exact", timeout=2.0, max_bytes=4096, chunk_size=1024)
+            code2, body2 = client.request(port, "/chunked", timeout=2.0, max_bytes=4096, chunk_size=1024)
+            self.assertEqual((code1, len(body1)), (ctl.OK, 4096))
+            self.assertEqual((code2, len(body2)), (ctl.OK, 4096))
+        finally:
+            close()
+
+    def test_trickling_body_and_headers_fail_within_overall_deadline(self):
+        def handler(conn: socket.socket, path: str, stop_evt: threading.Event):
+            if path == "/slow-headers":
+                raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+                for i in range(len(raw)):
+                    if stop_evt.is_set():
+                        break
+                    try:
+                        conn.sendall(raw[i : i + 1])
+                        time.sleep(0.03)
+                    except OSError:
+                        break
+                return
+            conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            for _ in range(200):
+                if stop_evt.is_set():
+                    break
+                try:
+                    _send_chunk(conn, b"a")
+                    time.sleep(0.03)
+                except OSError:
+                    break
+
+        port, close = _start_raw_server(handler)
+        try:
+            client = ctl.LoopbackClient()
+            for endpoint in ("/slow-body", "/slow-headers"):
+                t0 = time.monotonic()
+                code, body = client.request(port, endpoint, timeout=0.35)
+                elapsed = time.monotonic() - t0
+                self.assertEqual(code, ctl.TIMED_OUT, f"expected TIMED_OUT for {endpoint}")
+                self.assertEqual(body, "")
+                self.assertLess(elapsed, 1.2, f"{endpoint} exceeded deadline budget ({elapsed:.2f}s)")
+        finally:
+            close()
+
+    def test_load_unload_and_stop_fail_within_overall_deadline_on_trickling_server(self):
+        models_json = json.dumps({"data": [row("A", "loaded")]}).encode("utf-8")
+
+        def handler(conn: socket.socket, path: str, stop_evt: threading.Event):
+            if path == "/v1/models":
+                conn.sendall(
+                    f"HTTP/1.1 200 OK\r\nContent-Length: {len(models_json)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + models_json
+                )
+                return
+            # Trickle responses on /v1/load, /v1/unload, /pause
+            conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            for _ in range(200):
+                if stop_evt.is_set():
+                    break
+                try:
+                    _send_chunk(conn, b" ")
+                    time.sleep(0.03)
+                except OSError:
+                    break
+
+        port, close = _start_raw_server(handler)
+        try:
+            client = ctl.LoopbackClient()
+            fake_proc = FakeServer(owned=True)
+
+            t0 = time.monotonic()
+            load_code = ctl.load_model(port, Path("/opt/basalt"), "A", client, fake_proc, deadline_s=0.45)
+            self.assertEqual(load_code, ctl.TIMED_OUT)
+            self.assertLess(time.monotonic() - t0, 1.5)
+
+            t1 = time.monotonic()
+            unload_code = ctl.unload_model(port, "A", client, deadline_s=0.4)
+            self.assertEqual(unload_code, ctl.TIMED_OUT)
+            self.assertLess(time.monotonic() - t1, 1.5)
+
+            t2 = time.monotonic()
+            stop_code = ctl.stop_server(port, Path("/opt/basalt"), client, fake_proc, deadline_s=0.45)
+            self.assertEqual(stop_code, ctl.TIMED_OUT)
+            self.assertLess(time.monotonic() - t2, 1.5)
+        finally:
+            close()
+
+    def test_start_fails_within_overall_deadline_on_trickling_models(self):
+        def handler(conn: socket.socket, path: str, stop_evt: threading.Event):
+            conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            for _ in range(200):
+                if stop_evt.is_set():
+                    break
+                try:
+                    _send_chunk(conn, b" ")
+                    time.sleep(0.03)
+                except OSError:
+                    break
+
+        port, close = _start_raw_server(handler)
+        try:
+            client = ctl.LoopbackClient()
+            fake_proc = FakeServer(launches=True)
+            t0 = time.monotonic()
+            code = ctl.ensure_ready(port, Path("/opt/basalt"), client, fake_proc, deadline_s=0.4)
+            self.assertEqual(code, ctl.TIMED_OUT)
+            self.assertLess(time.monotonic() - t0, 1.5)
+            self.assertNotIn("launch", fake_proc.log)
+        finally:
+            close()
+
+    def test_poll_status_reports_oversize_metrics_without_buffering_all(self):
+        models_json = json.dumps({"data": [row("A", "loaded")]}).encode("utf-8")
+
+        def handler(conn: socket.socket, path: str, stop_evt: threading.Event):
+            if path == "/v1/models":
+                conn.sendall(
+                    f"HTTP/1.1 200 OK\r\nContent-Length: {len(models_json)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                    + models_json
+                )
+                return
+            conn.sendall(
+                f"HTTP/1.1 200 OK\r\nContent-Length: {ctl.MAX_RESPONSE_BYTES + 4096}\r\nConnection: close\r\n\r\n".encode(
+                    "ascii"
+                )
+            )
+
+        port, close = _start_raw_server(handler)
+        try:
+            client = ctl.LoopbackClient()
+            status = ctl.poll_status(port, client, deadline_s=2.0)
+            self.assertEqual(status["code"], ctl.OK)
+            self.assertEqual(status["metrics_code"], ctl.OVERSIZE)
+            self.assertEqual(status["phase"], "loaded")
+            self.assertEqual(status["loaded"], "A")
+            self.assertFalse(status["figures"]["ok"])
+            self.assertIn("oversized", status["message"].lower())
+        finally:
+            close()
+
+    def test_cli_status_reports_oversize_with_nonzero_exit_and_clear_message(self):
+        def handler(conn: socket.socket, path: str, stop_evt: threading.Event):
+            conn.sendall(
+                f"HTTP/1.1 200 OK\r\nContent-Length: {ctl.MAX_RESPONSE_BYTES + 1024}\r\nConnection: close\r\n\r\n".encode(
+                    "ascii"
+                )
+            )
+
+        port, close = _start_raw_server(handler)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / "basalt_config.json").write_text(
+                    json.dumps({"server": {"port": port}, "models": [{"alias": "A"}]}),
+                    encoding="utf-8",
+                )
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    exit_code = ctl.main(["--root", str(root), "status"])
+                payload = json.loads(buf.getvalue())
+                self.assertEqual(exit_code, ctl.OVERSIZE)
+                self.assertEqual(payload["code"], ctl.OVERSIZE)
+                self.assertEqual(payload["phase"], "unavailable")
+                self.assertIn("oversized", payload["message"].lower())
+        finally:
+            close()
 
 
 if __name__ == "__main__":
