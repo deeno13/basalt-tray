@@ -8,13 +8,16 @@ the exact commit inspected.
 
 ## What it checks
 
-The checker resolves the release tag to its commit, fetches seven fixed raw source files pinned to
+The checker resolves the release tag to its commit, fetches nine fixed raw source files pinned to
 that commit, and inspects them with `ast` and `tomllib` only. It never imports or runs upstream
 code, loads a model, or contacts a live server.
 
 - **Routes:** `GET /v1/models`, `GET /metrics`, Web UI `/`, `POST /v1/load` / `/v1/unload`
-  (`model` field), `POST /pause` (`unload` field), `POST /wake`, and `OPTIONS` `204`/`404`
-  API-only detection.
+  (`model` field, path-specific load/unload call reachability), `POST /pause` (`unload` field plus
+  `unloaded` / `not loaded` success values), `POST /wake`, and `OPTIONS` `404` rejection / `204`
+  served API-only detection.
+- **Listener layout:** split `web-port` listeners keep distinct `surface="api"` / `surface="web"`
+  handlers, single-port stays shared, and Ada `--no-ui` keeps its API-only handler.
 - **Model rows:** `id`, `owned_by == "basalt"`, and `status.value` (`loading`, `loaded`,
   `unloaded`).
 - **Telemetry:** `live`, `hardware`, `requests` and `totals` fields plus GPU/RAM readings, KV
@@ -23,9 +26,9 @@ code, loads a model, or contacts a live server.
   and Ada's `no-ui` / `server.no_ui` switch and API-only route visibility.
 
 Access errors (GitHub metadata/raw fetch failures) are kept separate from contract drift.
-Uninspectable source layouts are reported as unverified. Static checks do not verify runtime or
-GPU behavior. A newer stable release still runs the checks and is noted as differing from the
-reviewed baseline.
+Unsupported path guards, unknown guard shapes and non-literal status/return structures are reported
+as unverified rather than passed. Static checks do not verify runtime or GPU behavior. A newer
+stable release still runs the checks and is noted as differing from the reviewed baseline.
 
 ## Workflow
 
@@ -44,6 +47,7 @@ python3 tools/check_upstream_compat.py --summary upstream-compat-summary.md
 ```
 
 Tests use compact source snippets in `tools/tests/test_check_upstream_compat.py`, including
-negative cases for changed routes, fields and config switches. Exit codes: `0` pass, `1` contract
-drift, `2` upstream access error, `3` unverified layout. After reviewing a new release, update the
-`reviewed_tag` values in `ENGINES` in `tools/check_upstream_compat.py`.
+negative cases for changed routes, field/config switches, reversed load/unload dispatch, OPTIONS
+403, shared split/Ada no-ui handlers, idle pause values and unknown structures. Exit codes: `0`
+pass, `1` contract drift, `2` upstream access error, `3` unverified layout. After reviewing a new
+release, update the `reviewed_tag` values in `ENGINES` in `tools/check_upstream_compat.py`.

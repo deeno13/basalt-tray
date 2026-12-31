@@ -30,8 +30,9 @@ MAX_SOURCE_BYTES = 512 * 1024
 TIMEOUT_S = 30
 
 SOURCE_FILES = (
-    "data/flags.toml", "serve/handler.py", "serve/config.py", "serve/service_core.py",
-    "serve/service_status.py", "serve/service_finish.py", "serve/util/telemetry.py",
+    "data/flags.toml", "serve/handler.py", "serve/handler_server.py", "serve/config.py",
+    "serve/router.py", "serve/service_core.py", "serve/service_status.py",
+    "serve/service_finish.py", "serve/util/telemetry.py",
 )
 
 
@@ -233,6 +234,121 @@ def simple_strings(func: ast.AST, expr: ast.AST) -> set[str]:
     return found
 
 
+def _literal_collection(node: ast.AST) -> set[str] | None:
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        values = {s for e in node.elts if (s := const_str(e)) is not None}
+        return values if len(values) == len(node.elts) else None
+    value = const_str(node)
+    return {value} if value is not None else None
+
+
+def _eval_path_expr(node: ast.AST, route: str) -> tuple[bool | None, bool, bool]:
+    """Return (value, mentions_path, malformed) for simple `path` literal guards."""
+    if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
+        parts = [_eval_path_expr(v, route) for v in node.values]
+        has_path = any(p[1] for p in parts)
+        malformed = any(p[2] for p in parts)
+        vals = [p[0] for p in parts]
+        if isinstance(node.op, ast.And):
+            value = False if any(v is False for v in vals) else True if all(v is True for v in vals) else None
+        else:
+            value = True if any(v is True for v in vals) else False if all(v is False for v in vals) else None
+        return value, has_path, malformed
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        value, has_path, malformed = _eval_path_expr(node.operand, route)
+        return (None if value is None else not value), has_path, malformed
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        left, op, right = node.left, node.ops[0], node.comparators[0]
+        if isinstance(left, ast.Name) and left.id == "path":
+            if isinstance(op, (ast.Eq, ast.NotEq)) and const_str(right) is not None:
+                equal = const_str(right) == route
+                return (equal if isinstance(op, ast.Eq) else not equal), True, False
+            if isinstance(op, (ast.In, ast.NotIn)):
+                literals = _literal_collection(right)
+                if literals is not None:
+                    present = route in literals
+                    return (present if isinstance(op, ast.In) else not present), True, False
+            return None, True, True
+        if isinstance(right, ast.Name) and right.id == "path" and isinstance(op, (ast.Eq, ast.NotEq)) and const_str(left):
+            equal = const_str(left) == route
+            return (equal if isinstance(op, ast.Eq) else not equal), True, False
+    if any(isinstance(n, ast.Name) and n.id == "path" for n in ast.walk(node)):
+        return None, True, True
+    return None, False, False
+
+
+def reachable_calls(statements: list[ast.stmt], route: str) -> tuple[set[str], set[int]]:
+    """Call names reachable for a literal route through simple path-literal If guards."""
+    names: set[str] = set()
+    unknown_lines: set[int] = set()
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return
+        if isinstance(node, ast.If):
+            value, has_path, malformed = _eval_path_expr(node.test, route)
+            if malformed:
+                unknown_lines.add(getattr(node, "lineno", 0))
+            if has_path and value is False:
+                for stmt in node.orelse:
+                    visit(stmt)
+            elif has_path and value is True:
+                for stmt in node.body:
+                    visit(stmt)
+            else:
+                for stmt in [*node.body, *node.orelse]:
+                    visit(stmt)
+            return
+        if isinstance(node, ast.Call):
+            name = call_name(node)
+            if name:
+                names.add(name)
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    for statement in statements:
+        visit(statement)
+    return names, unknown_lines
+
+
+def _literal_return_strings(expr: ast.AST | None) -> set[str] | None:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return {expr.value}
+    if isinstance(expr, ast.IfExp):
+        body, other = _literal_return_strings(expr.body), _literal_return_strings(expr.orelse)
+        return None if body is None or other is None else body | other
+    return None
+
+
+def _status_exprs_in(block: list[ast.stmt], call: str) -> list[ast.expr]:
+    return [
+        n.args[0] for stmt in block for n in ast.walk(stmt)
+        if isinstance(n, ast.Call) and call_name(n) == call and n.args
+    ]
+
+
+def _make_handler_surfaces(block: list[ast.stmt]) -> tuple[set[str | None], bool]:
+    """Return surfaces passed to make_handler() in block; None means shared/default."""
+    surfaces: set[str | None] = set()
+    unknown = False
+    for stmt in block:
+        for node in ast.walk(stmt):
+            if not (isinstance(node, ast.Call) and call_name(node) == "make_handler"):
+                continue
+            if len(node.args) > 1:
+                unknown = True
+            kw = next((k for k in node.keywords if k.arg == "surface"), None)
+            if kw is None:
+                surfaces.add(None)
+            else:
+                value = const_str(kw.value)
+                if value is None:
+                    unknown = True
+                else:
+                    surfaces.add(value)
+    return surfaces, unknown
+
+
 # --- static contract checks ------------------------------------------------
 
 def check_routes(rep: Report, bundle: Bundle) -> None:
@@ -272,17 +388,34 @@ def check_routes(rep: Report, bundle: Bundle) -> None:
         rep.check(a, has_call(br, "page") or has_call(br, "web_files"),
                   "GET / must keep serving the Basalt Web UI page via web_files.page()")
 
-    for route, loader in (("/v1/load", "load"), ("/v1/unload", "unload")):
+    for route, desired, opposite, label in (
+        ("/v1/load", {"load", "ensure_loaded"}, {"unload"}, "load/ensure_loaded"),
+        ("/v1/unload", {"unload"}, {"load", "ensure_loaded"}, "unload"),
+    ):
         br = branch(do_post, "POST", route)
         if br is None:
+            continue
+        calls, unknown_lines = reachable_calls(br.body, route)
+        if unknown_lines:
+            rep.unverified(
+                a,
+                f"could not evaluate path guard at serve/handler.py:{sorted(unknown_lines)[0]} for POST {route}; "
+                "call routing unverified",
+            )
             continue
         reads_model = any(
             isinstance(n, ast.Call) and call_name(n) == "get" and n.args and const_str(n.args[0]) == "model"
             for n in ast.walk(br)
         ) or any(isinstance(n, ast.Subscript) and const_str(n.slice) == "model" for n in ast.walk(br))
+        if not calls & (desired | opposite):
+            rep.unverified(a, f"could not identify a router {label} call reachable from POST {route}; structure unverified")
+            continue
         rep.check(
-            a, reads_model and has_call(br, loader) and "status" in payload_keys(json_payloads(br, 200)),
-            f"POST {route} must read JSON `model`, call router {loader} and return HTTP 200 JSON `status`",
+            a,
+            bool(calls & desired) and not (calls & opposite) and reads_model
+            and "status" in payload_keys(json_payloads(br, 200)),
+            f"POST {route} must reach router {label} (not {', '.join(sorted(opposite))}), read JSON `model` "
+            f"and return HTTP 200 JSON `status`; reachable calls: {', '.join(sorted(calls))}",
         )
 
     br = branch(do_post, "POST", "/pause")
@@ -296,19 +429,155 @@ def check_routes(rep: Report, bundle: Bundle) -> None:
             "POST /pause must read JSON `unload`, call router.pause and return HTTP 200 JSON with an `unload` result",
         )
 
+    pause_fn = find_function(bundle.ast("serve/router.py"), "pause", "Router")
+    pause_values: set[str] = set()
+    pause_unknown = False
+    pause_returns = False
+    for node in ast.walk(pause_fn):
+        if isinstance(node, ast.Return):
+            pause_returns = True
+            literals = _literal_return_strings(node.value)
+            if literals is None:
+                pause_unknown = True
+            else:
+                pause_values |= literals
+    if pause_unknown or not pause_returns:
+        rep.unverified(a, "could not inspect Router.pause return literals; successful pause values unverified")
+    else:
+        allowed_pause = {"paused", "busy", "unloaded", "not loaded"}
+        rep.check(
+            a,
+            {"unloaded", "not loaded"} <= pause_values and pause_values <= allowed_pause,
+            "Router.pause must return only paused/busy/unloaded/not loaded, including `not loaded` when idle "
+            f"(found {', '.join(sorted(pause_values))})",
+        )
+
     br = branch(do_post, "POST", "/wake")
     if br is not None:
         has_status = any(isinstance(n, ast.Dict) and "status" in dict_entries(n) for n in ast.walk(br))
         rep.check(a, (has_call(br, "sleep_control") or has_call(br, "sleep_model")) and has_status,
                   "POST /wake must wake models and return JSON with a `status` field")
 
-    options_204 = any(
-        isinstance(n, ast.Call) and call_name(n) == "send_response" and n.args
-        and isinstance(n.args[0], ast.Constant) and n.args[0].value == 204
-        for n in ast.walk(do_options)
+    guard = next(
+        (
+            n for n in ast.walk(do_options)
+            if isinstance(n, ast.If)
+            and any(isinstance(c, ast.Call) and call_name(c) == "_serves" for c in ast.walk(n.test))
+        ),
+        None,
     )
-    rep.check(a, has_call(do_options, "_serves") and options_204,
-              "OPTIONS must keep returning 404 via _serves() for unserved paths and 204 for served paths")
+    if guard is None:
+        rep.check(a, False, "OPTIONS must reject unserved paths via a _serves() guard returning 404")
+    else:
+        test = guard.test
+        negated = (
+            isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not)
+            and isinstance(test.operand, ast.Call) and call_name(test.operand) == "_serves"
+        )
+        positive = isinstance(test, ast.Call) and call_name(test) == "_serves"
+        if not negated and not positive:
+            rep.unverified(a, "OPTIONS _serves() guard shape is not a simple call/negation; 404/204 behavior unverified")
+        else:
+            not_served = guard.body if negated else guard.orelse
+            status_exprs = _status_exprs_in(not_served, "_json")
+            if not status_exprs:
+                rep.unverified(a, "could not find OPTIONS rejected-path _json status; expected 404 unverified")
+            else:
+                codes = {n.value for n in status_exprs if isinstance(n, ast.Constant) and type(n.value) is int}
+                if len(codes) != len(status_exprs):
+                    rep.unverified(a, "OPTIONS rejected-path status is not a literal integer; expected 404 unverified")
+                else:
+                    rep.check(a, codes == {404},
+                              f"OPTIONS rejected paths must return HTTP 404 via _json (found {sorted(codes)})")
+            excluded = {id(n) for stmt in not_served for n in ast.walk(stmt)}
+            responses = [
+                n for n in ast.walk(do_options)
+                if isinstance(n, ast.Call) and call_name(n) == "send_response" and n.args and id(n) not in excluded
+            ]
+            if not responses:
+                rep.check(a, False, "OPTIONS must send 204 for served paths outside the rejected-path guard")
+            else:
+                served_codes = {
+                    n.args[0].value for n in responses if isinstance(n.args[0], ast.Constant) and type(n.args[0].value) is int
+                }
+                if len(served_codes) != len(responses):
+                    rep.unverified(a, "OPTIONS served-path status is not a literal integer; expected 204 unverified")
+                else:
+                    rep.check(a, 204 in served_codes,
+                              f"OPTIONS served paths must return HTTP 204 (found {sorted(served_codes)})")
+
+
+def check_server_layout(rep: Report, bundle: Bundle, spec: EngineSpec) -> None:
+    a = "listener"
+    serve_http = find_function(bundle.ast("serve/handler_server.py"), "serve_http")
+    split_var = next(
+        (
+            node.targets[0].id for node in ast.walk(serve_http)
+            if isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name) and mentions_name(node.value, "web_port")
+        ),
+        None,
+    )
+    split_if = None
+    split_in_body = False
+    if split_var is None:
+        rep.unverified(a, "could not locate serve_http web_port split setup; split listener layout unverified")
+    else:
+        for node in ast.walk(serve_http):
+            if not isinstance(node, ast.If):
+                continue
+            positive = isinstance(node.test, ast.Name) and node.test.id == split_var
+            negative = (
+                isinstance(node.test, ast.UnaryOp) and isinstance(node.test.op, ast.Not)
+                and isinstance(node.test.operand, ast.Name) and node.test.operand.id == split_var
+            )
+            if not positive and not negative:
+                continue
+            body, orelse = node.body, node.orelse
+            if not (has_call(node, "make_handler") or any(has_call(stmt, "make_handler") for stmt in [*body, *orelse])):
+                continue
+            split_if, split_in_body = node, positive
+            break
+        if split_if is None:
+            rep.unverified(a, f"could not locate serve_http branch on {split_var}; split listener layout unverified")
+
+    if split_if is not None:
+        split_block = split_if.body if split_in_body else split_if.orelse
+        single_block = split_if.orelse if split_in_body else split_if.body
+        if not split_block:
+            rep.check(a, False, "serve/handler_server.py split web_port branch is missing")
+        else:
+            surfaces, unknown = _make_handler_surfaces(split_block)
+            if unknown:
+                rep.unverified(a, "could not inspect make_handler surface arguments in split listener branch")
+            else:
+                shown = sorted(str(s) for s in surfaces)
+                rep.check(a, {"api", "web"} <= surfaces,
+                          f"split web_port listeners must keep separate surface=\"api\" and surface=\"web\" "
+                          f"handlers (found {shown})")
+        if not single_block:
+            rep.check(a, False, "serve/handler_server.py shared single-port branch is missing")
+        else:
+            surfaces, unknown = _make_handler_surfaces(single_block)
+            if unknown:
+                rep.unverified(a, "could not inspect make_handler surface arguments in single-port branch")
+            else:
+                rep.check(a, None in surfaces, "single-port listener must keep the shared make_handler(router) path")
+
+    if spec.requires_no_ui:
+        no_ui_if = next(
+            (n for n in ast.walk(serve_http) if isinstance(n, ast.If) and mentions_name(n.test, "no_ui")), None
+        )
+        if no_ui_if is None:
+            rep.check(a, False, "Ada serve_http must keep a no_ui API-only listener branch")
+        else:
+            surfaces, unknown = _make_handler_surfaces(no_ui_if.body)
+            if unknown or not surfaces:
+                rep.unverified(a, "could not inspect Ada no_ui make_handler layout; API-only listener unverified")
+            else:
+                shown = sorted(str(s) for s in surfaces)
+                rep.check(a, surfaces == {"api"},
+                          f"Ada no_ui must build an API-only make_handler(router, surface=\"api\") handler (found {shown})")
 
 
 def check_config(rep: Report, bundle: Bundle, spec: EngineSpec) -> None:
@@ -448,6 +717,7 @@ def analyze_bundle(spec: EngineSpec, bundle: Bundle) -> list[Finding]:
         ("models", lambda: check_models(report, bundle)),
         ("telemetry", lambda: check_telemetry(report, bundle)),
         ("config", lambda: check_config(report, bundle, spec)),
+        ("listener", lambda: check_server_layout(report, bundle, spec)),
     )
     for area, check in checks:
         try:
@@ -652,9 +922,9 @@ def render_summary(results: list[EngineResult]) -> str:
             label = "CONTRACT DRIFT" if f.level == "drift" else "UNVERIFIED"
             lines.append(f"- **{label}** [`{_md(f.area)}`]: {_md(f.message)}")
         if r.status == "pass":
-            lines.append("- Findings: none; routes, model fields, telemetry fields and config switches passed.")
+            lines.append("- Findings: none; routes, pause/listener layout, model fields, telemetry fields and config switches passed.")
         if r.engine.requires_no_ui:
-            lines.append("- Ada-specific checks: `no-ui` / `server.no_ui` switch and API-only route visibility.")
+            lines.append("- Ada-specific checks: `no-ui` / `server.no_ui` switch, API-only route visibility and listener layout.")
         lines.append("")
     return "\n".join(lines) + "\n"
 

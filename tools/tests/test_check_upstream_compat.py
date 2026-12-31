@@ -75,6 +75,32 @@ def make_handler(router, surface=None):
                 self._json(200, {"status": result})
     return Handler
 """,
+    "serve/handler_server.py": """\
+def serve_http(target, *, make_handler, host="127.0.0.1", port=8080,
+               web_host="127.0.0.1", web_port=None, sock=None, no_ui=False):
+    router = target
+    split = web_port is not None and not no_ui
+    if no_ui:
+        httpd = _server((host, port), make_handler(router, surface="api"), sock)
+    elif not split:
+        httpd = _server((host, port), make_handler(router), sock)
+        httpd.ui_state = UIState(router)
+    else:
+        httpd = _server((host, port), make_handler(router, surface="api", web_port=web_port), sock)
+        web = Server((web_host, web_port), make_handler(router, surface="web"))
+        httpd.web = web
+    return httpd
+""",
+    "serve/router.py": """\
+class Router:
+    def pause(self, unload=False):
+        if not unload:
+            return "paused"
+        results = self.unload_loaded()
+        if "busy" in results:
+            return "busy"
+        return "unloaded" if "unloaded" in results else "not loaded"
+""",
     "serve/config.py": """\
 SERVER_FLAGS = flag_table.load()["server"]
 
@@ -223,9 +249,66 @@ class ContractTests(unittest.TestCase):
         files = changed("serve/handler.py", "self.send_response(204)", "self.send_response(200)")
         assert_finding(self, files, BASALT, "routes", "OPTIONS")
 
+    def test_reversed_load_unload_dispatch_is_flagged(self) -> None:
+        files = changed("serve/handler.py", 'if path == "/v1/unload":', 'if path == "/v1/load":')
+        for engine in (BASALT, ADA):
+            findings = analyze(files, engine)
+            self.assertTrue(
+                any(f.level == "drift" and f.area == "routes" and "POST /v1/" in f.message for f in findings),
+                findings,
+            )
+
+    def test_unknown_path_guard_is_unverified(self) -> None:
+        files = changed("serve/handler.py", 'if path == "/v1/unload":', 'if path.startswith("/v1/unload"):')
+        findings = analyze(files, ADA)
+        self.assertTrue(any(f.level == "unverified" and f.area == "routes" and "path guard" in f.message for f in findings))
+        self.assertFalse(any(f.level == "drift" for f in findings))
+
+    def test_options_rejection_403_is_flagged(self) -> None:
+        files = changed("serve/handler.py", 'if not _serves(path, surface):\n                return self._json(404,',
+                        'if not _serves(path, surface):\n                return self._json(403,')
+        assert_finding(self, files, BASALT, "routes", "404")
+
+    def test_unknown_options_guard_is_unverified(self) -> None:
+        files = changed("serve/handler.py", "if not _serves(path, surface):", "if not _serves(path, surface) and True:")
+        findings = analyze(files, BASALT)
+        self.assertTrue(any(f.level == "unverified" and f.area == "routes" and "OPTIONS" in f.message for f in findings))
+        self.assertFalse(any(f.level == "drift" for f in findings))
+
     def test_changed_pause_response_field_is_flagged(self) -> None:
         files = changed("serve/handler.py", '{"status": "paused", "unload": result}', '{"status": "paused", "unloaded": result}')
         assert_finding(self, files, BASALT, "routes", "unload")
+
+    def test_pause_already_idle_is_flagged(self) -> None:
+        files = changed("serve/router.py", 'else "not loaded"', 'else "already idle"')
+        for engine in (BASALT, ADA):
+            assert_finding(self, files, engine, "routes", "Router.pause")
+
+    def test_unknown_pause_return_is_unverified(self) -> None:
+        files = changed("serve/router.py", 'return "unloaded" if "unloaded" in results else "not loaded"', "return result")
+        findings = analyze(files, BASALT)
+        self.assertTrue(any(f.level == "unverified" and f.area == "routes" and "Router.pause" in f.message for f in findings))
+        self.assertFalse(any(f.level == "drift" for f in findings))
+
+    def test_split_listener_must_keep_api_and_web_surfaces(self) -> None:
+        files = changed("serve/handler_server.py", 'make_handler(router, surface="api", web_port=web_port)',
+                        'make_handler(router, web_port=web_port)')
+        for engine in (BASALT, ADA):
+            assert_finding(self, files, engine, "listener", "split web_port")
+        files = changed("serve/handler_server.py", 'make_handler(router, surface="web")', 'make_handler(router)')
+        assert_finding(self, files, ADA, "listener", "split web_port")
+
+    def test_ada_no_ui_branch_must_stay_api_only(self) -> None:
+        files = changed("serve/handler_server.py", "make_handler(router, surface=\"api\"), sock",
+                        "make_handler(router), sock")
+        assert_finding(self, files, ADA, "listener", "no_ui")
+        self.assertEqual(analyze(files, BASALT), [])
+
+    def test_unknown_listener_structure_is_unverified(self) -> None:
+        files = changed("serve/handler_server.py", "elif not split:", "elif not ready:")
+        findings = analyze(files, ADA)
+        self.assertTrue(any(f.level == "unverified" and f.area == "listener" for f in findings))
+        self.assertFalse(any(f.level == "drift" for f in findings))
 
     def test_changed_model_status_field_is_flagged(self) -> None:
         files = changed("serve/service_core.py", '"status": {"value": value}', '"status": {"state": value}')
