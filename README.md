@@ -157,6 +157,12 @@ BASALT_TRAY_ROOT="$HOME/Basalt" python3 linux/basalt-ctl.py status
 
 Full control requires the local API and Web UI on the same port without authentication. The 0.12 checks use tagged source, an in-memory Windows test server and a loopback HTTP fixture on Linux. They cover load → unload → load with named aliases.
 
+### Adapters and shared engines
+
+On Windows and Omarchy, the picker indents [Basalt 0.12 adapter aliases](https://github.com/jesdga95/basalt/blob/v0.12.0/docs/configuration/adapters.md) under their configured `base`. Selecting **Qwen4-agent** sends that exact name to Basalt. If it shares **Qwen4**’s engine, the checkmark stays on **Qwen4**. **Unload shared engine** unloads it for every alias in the group.
+
+Choose the adapter in each client request with `"model": "Qwen4-agent"`. Loading an alias in the tray does not change other requests. A model with its own always-on adapter and no `base` remains an ordinary model row.
+
 ### API-only mode
 
 Basalt-Ada's `--no-ui` (or `"no-ui": true` in the `server` object of `basalt_config.json`) disables the dashboard and model controls. A separate `--web-port` also leaves these routes off the API port. You can still start the lazy server and monitor models and metrics. The tray explains why **Web UI**, **Load**, **Unload** and **Stop server** are unavailable. Safe stop requires the server's pause and unload routes.
@@ -166,7 +172,7 @@ To restore controls, let active requests finish and stop Basalt from the termina
 <details>
 <summary>How Basalt Tray communicates with the server</summary>
 
-- **Polling:** Every 3 seconds, polls `GET /v1/models` and (best-effort) `GET /metrics`. Only `data[].status.value == "loaded"` marks an alias active. A startup `503` from `/metrics` leaves model status intact. The next poll retries automatically.
+- **Polling:** Every 3 seconds, polls `GET /v1/models` and (best-effort) `GET /metrics`. The first loaded row identifies the displayed engine. A listed `parent` identifies the shared base for status and safe stop. Rows without that link retain their own names, including on 0.11.x. The tray reads metrics once per poll. A startup `503` from `/metrics` leaves model status intact. The next poll retries automatically.
 - **Checking controls:** Before opening the Web UI or using a control, the tray checks `OPTIONS /v1/load`. A `204` takes precedence over the config. A `404` paired with a `204` from `OPTIONS /v1/models` identifies an API-only port even when the flag was supplied on the command line. Inconclusive results fall back to the config.
 - **Starting the server:** **Start server** launches `bin/basalt serve --config <absolute config path> --lazy` (`bin\basalt.exe` on Windows) in your Basalt folder. Server output is logged to `~/.cache/basalt/tray-server.log` (`%USERPROFILE%\.cache\basalt\tray-server.log` on Windows) alongside Basalt's engine logs.
 - **Loading & unloading:** Sends `POST /v1/load` and `POST /v1/unload` with `{"model":"<alias>"}`. Unloading keeps the listener running.

@@ -2,6 +2,8 @@
 
 `linux/basalt-ctl.py` outputs Waybar custom-module JSON (`text`, `tooltip`, `class`, `alt`) using the exact same loopback polling and `/proc`-verified server controls as the Omarchy plugin.
 
+With Basalt 0.12 adapters, the tooltip names the shared base engine. The rate comes from a single server metrics sample. A client selects an adapter for each request. Loading or unloading any alias controls its whole engine group.
+
 ## Waybar module configuration (`~/.config/waybar/config.jsonc`)
 
 ```jsonc

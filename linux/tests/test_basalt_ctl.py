@@ -190,7 +190,15 @@ class ConfigAndTelemetryTests(unittest.TestCase):
         }"""
         cfg = ctl.parse_config_text(raw)
         self.assertEqual(ctl.server_port_from_config(cfg), 9123)
-        self.assertEqual(ctl.model_aliases_from_config(cfg), ["http://not-a-comment"])
+        self.assertEqual(ctl.model_choices(cfg), (["http://not-a-comment"], {}))
+
+    def test_config_keeps_aliases_and_only_supplies_base_names(self):
+        cfg = {"models": [
+            {"alias": "Variant", "base": "Q", "adapter": ["a.gguf"]},
+            {"alias": "Q", "model": "q.basalt", "adapter": "always.gguf"},
+            {"alias": "Other", "base": "x" * (ctl.MAX_ALIAS_LEN + 1)},
+        ]}
+        self.assertEqual(ctl.model_choices(cfg), (["Variant", "Q", "Other"], {"Variant": "Q"}))
 
     def test_no_ui_is_a_server_switch(self):
         for key in ("no-ui", "no_ui", " --NO_UI "):
@@ -250,7 +258,7 @@ class ConfigAndTelemetryTests(unittest.TestCase):
             "models": [{"alias": f"m-{i}"} for i in range(ctl.MAX_MODELS + 25)]
             + [{"alias": "x" * (ctl.MAX_ALIAS_LEN + 1)}]
         }
-        aliases = ctl.model_aliases_from_config(cfg)
+        aliases, _ = ctl.model_choices(cfg)
         self.assertEqual(len(aliases), ctl.MAX_MODELS)
 
         too_many = json.dumps({
@@ -323,6 +331,29 @@ class ServerControlStateMachineTests(unittest.TestCase):
             fake.log,
             ["claim", "/v1/models", '/v1/unload {"model": "A"}', '/pause {"unload":true}', "kill 4242"],
         )
+
+    def test_shared_engine_poll_and_verified_stop(self):
+        rows = [dict(row("Variant", "loaded"), parent="Q"), row("Other", "loaded"),
+                row("Q", "loaded"), dict(row("Second", "loaded"), parent="Q")]
+        fake = FakeServer(rows=rows, metrics='{"hardware":{"gpus":[]},"live":{"tok_s":5},"requests":[]}')
+        status = ctl.poll_status(8080, fake)
+        self.assertEqual(fake.log, ["/v1/models", "/metrics"])
+        self.assertEqual(status["loaded"], "Q")
+        wb = ctl.format_waybar(status, 8080, show_rate=True)
+        self.assertIn("Shared engine loaded: Q", wb["tooltip"])
+        self.assertIn("5.0 t/s", wb["text"])
+        self.assertEqual(ctl.loaded_engines(rows[:1]), ["Variant"])
+        fake.log.clear()
+        self.assertEqual(ctl.stop_server(8080, Path("/opt/basalt"), fake, fake), ctl.OK)
+        self.assertEqual(fake.log, ["claim", "/v1/models", '/v1/unload {"model": "Q"}',
+                                    '/v1/unload {"model": "Other"}', '/pause {"unload":true}', "kill 4242"])
+        fake = FakeServer(rows=rows, unloads=False)
+        self.assertEqual(ctl.stop_server(8080, Path("/opt/basalt"), fake, fake), ctl.NOT_STOPPED)
+        self.assertEqual(fake.log, ["claim", "/v1/models", '/v1/unload {"model": "Q"}'])
+        rows[-1]["status"]["value"] = "loading"
+        fake.log.clear()
+        self.assertEqual(ctl.stop_server(8080, Path("/opt/basalt"), fake, fake), ctl.NOT_STOPPED)
+        self.assertEqual(fake.log, ["claim", "/v1/models"])
 
     def test_stop_refuses_when_loading(self):
         fake = FakeServer(rows=[row("A", "unloaded"), row("B", "loading")])
@@ -511,6 +542,13 @@ class ListenerCompatibilityTests(unittest.TestCase):
         self.web = 204
         self.assertEqual(self.command("open-web", no_ui=True)[0], ctl.OK)
         self.opened.assert_called_once_with(f"http://127.0.0.1:{self.port}/")
+
+    def test_picker_preserves_adapter_alias_as_one_argument(self):
+        alias = '--variant "A" & B'
+        self.aliases.append(alias)
+        for action in ("load", "unload"):
+            self.assertEqual(self.command(action, "--", alias)[0], ctl.OK)
+            self.assertEqual(self.posts[-1], (f"/v1/{action}", {"model": alias}))
 
     def test_alias_round_trip_and_unrelated_404s(self):
         a, b = self.aliases

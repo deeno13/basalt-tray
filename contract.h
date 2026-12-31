@@ -9,7 +9,7 @@ enum { QUIT, TICK, DONE, SHOW_MENU, OPEN_WEB, SHOW_MODELS, SHOW_COMMANDS, COMMAN
 enum { START = 2, STOP, LOAD, UNLOAD, STOP_EXIT, CONFIG = 8, LOGS, EXIT, FOLDER, AUTOSTART, FIRST_MODEL = 100 };
 
 // Flags on a list item. A group starts below a divider.
-enum { ITEM_DISABLED = 1, ITEM_GROUP = 2, ITEM_CHECKED = 8 };
+enum { ITEM_DISABLED = 1, ITEM_GROUP = 2, ITEM_ADAPTER = 4, ITEM_CHECKED = 8 };
 
 // One list item. Its text starts at labels[label] and ends with a NUL.
 typedef struct { unsigned id, flags, label; } Row;

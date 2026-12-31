@@ -57,6 +57,32 @@ test("parseConfig rejects oversized configs and caps model list", () => {
   assert.equal(cfg.models.length, Model.MAX_MODELS);
 });
 
+test("unordered adapter groups retain exact aliases and check only the engine", () => {
+  const cfg = Model.parseConfig(JSON.stringify({ models: [
+    { alias: "A  <B>", base: "Q", adapter: "a.gguf" },
+    { alias: "Other", model: "m.basalt", adapter: "always.gguf" },
+    { alias: "Q", model: "q.basalt" },
+    { alias: "Q-2", base: "Q", adapter: ["b.gguf"] },
+    { alias: "Unknown", base: "Missing" },
+  ] }));
+  const rows = Model.modelRows(cfg.models, cfg.modelBases, "Q");
+  assert.deepEqual(Array.from(rows, r => r.alias), ["Other", "Q", "A  <B>", "Q-2", "Unknown"]);
+  assert.deepEqual(Array.from(rows, r => r.adapter), [false, false, true, true, false]);
+  assert.deepEqual(Array.from(rows.filter(r => r.checked), r => r.alias), ["Q"]);
+  assert.equal(rows[1].shared, true);
+  assert.notEqual(rows[2].label, rows[2].alias);
+  assert.deepEqual(Array.from(Model.modelRows(cfg.models, undefined, ""), r => r.alias), [...cfg.models]);
+});
+
+test("model status resolves a listed parent without hiding a later loading row", () => {
+  const row = (id, value, parent) => ({ id, parent, owned_by: "basalt", status: { value } });
+  const data = [row("Variant", "loaded", "Q"), row("Q", "loaded"), row("Second", "loading", "Q")];
+  const status = Model.parseModelsResponse(JSON.stringify({ data }));
+  assert.equal(status.loaded, "Q");
+  assert.equal(status.loading, true);
+  assert.equal(Model.parseModelsResponse(JSON.stringify({ data: data.slice(0, 1) })).loaded, "Variant");
+});
+
 test("parseModelsResponse validates ownership and bounds", () => {
   const ok = Model.parseModelsResponse(JSON.stringify({
     data: [{ id: "Qwen4", owned_by: "basalt", status: { value: "loaded" } }],

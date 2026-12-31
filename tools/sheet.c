@@ -59,10 +59,10 @@ static void save(const wchar_t *folder, const wchar_t *name, int height) {
 
 // Opens a list the way Blood's answer does.
 static void open(int kind) {
-    static const wchar_t models[] = L"Example-35B-A3B Long-Name-LoRA NVFP4\0Example-35B-A3B Base NVFP4\0"
-                                    L"Sample-30B STQ-2.00bpw\0Unload model";
+    static const wchar_t models[] = L"Example-35B-A3B Base NVFP4\0Example-35B-A3B Long-Name-LoRA NVFP4\0"
+                                    L"Sample-30B STQ-2.00bpw\0Unload shared engine";
     static const wchar_t commands[] = L"Stop server\0Open config\0Open logs folder\0Choose Basalt folder...\0Start with Windows\0Exit tray, keep server\0Stop server and exit";
-    Row model_rows[] = { {FIRST_MODEL,ITEM_CHECKED,0}, {FIRST_MODEL+1,0,0}, {FIRST_MODEL+2,0,0}, {UNLOAD,ITEM_GROUP,0} };
+    Row model_rows[] = { {FIRST_MODEL+1,ITEM_CHECKED,0}, {FIRST_MODEL,ITEM_ADAPTER,0}, {FIRST_MODEL+2,0,0}, {UNLOAD,ITEM_GROUP,0} };
     Row command_rows[] = { {STOP,0,0}, {CONFIG,ITEM_GROUP,0}, {LOGS,0,0}, {FOLDER,0,0}, {AUTOSTART,ITEM_CHECKED,0}, {EXIT,ITEM_GROUP,0}, {STOP_EXIT,0,0} };
     BOOL model = kind == MODELS;
     Row *rows = model ? model_rows : command_rows;
@@ -164,7 +164,7 @@ int wmain(int argc, wchar_t **argv) {
             v[CPU] = 10+rand()%25;
             v[DECODE] = i < 8 ? -1 : 38+rand()%14;
             v[PREFILL] = i%13 > 9 || i == 44 ? 900+rand()%600 : -1;
-            tray_update(L"Example-35B-A3B Long-Name-LoRA NVFP4", LOADED, 0, 1, v);
+            tray_update(L"Example-35B-A3B Base NVFP4", LOADED, 0, 1, v);
         }
         jump(DATA, 1);
         jump(MOOD, 1);

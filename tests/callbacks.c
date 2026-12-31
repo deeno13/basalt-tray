@@ -94,6 +94,24 @@ int main(void) {
     assert(panel_input(&enter) && panel.list.open == MORE);
     enter.lParam = 0;
     assert(panel_input(&enter) && !panel.list.open && tray_next() == COMMAND+CONFIG);
+    // Display order differs from config order. Both mouse and keyboard dispatch
+    // the exact adapter ID, while initial focus stays on the loaded base.
+    Row grouped[] = { {FIRST_MODEL+1, ITEM_CHECKED, 0}, {FIRST_MODEL, ITEM_ADAPTER, 5}, {UNLOAD, ITEM_GROUP, 11} };
+    for (int keyboard = 0; keyboard < 2; ++keyboard) {
+        panel_proc(panel.window, WM_COMMAND, MODELS+1, 0);
+        assert(tray_next() == SHOW_MODELS);
+        assert(tray_list(SHOW_MODELS, grouped, ARRAYSIZE(grouped), L"Base\0A & B\0Unload shared engine"));
+        assert(GetFocus() == panel.button[ROW]);
+        GetWindowTextW(panel.button[ROW+1], text, ARRAYSIZE(text));
+        assert(!wcscmp(text, L"A & B, adapter, shared engine"));
+        if (keyboard) {
+            move_focus(1);
+            assert(GetFocus() == enter.hwnd && panel_input(&enter));
+        } else {
+            SendMessageW(panel.button[ROW+1], BM_CLICK, 0, 0);
+        }
+        assert(!panel.list.open && tray_next() == COMMAND+FIRST_MODEL);
+    }
     // A whole frame draws, with a list half faded.
     jump(LIST, .5);
     assert(frame());

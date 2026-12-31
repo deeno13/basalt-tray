@@ -136,16 +136,40 @@ priv fn model_items(state: State, choices: Vec<Preset>) -> Vec<Item> {
     let off: u32 = if state.pending != 0 { ITEM_DISABLED } else { 0 }
     let current = loaded(state)
     let items: Vec<Item> = []
+    // Keep command IDs tied to the config snapshot even when a child comes first.
+    let bases = Set.new<str>()
+    for choice in choices {
+        if choice.base.clone().unwrap_or("").is_empty() { let _ = bases.insert(choice.alias.clone()) }
+    }
+    let children = Map.new<str, Vec<u64>>()
     for i in 0..choices.len() {
+        let base = choices[i].base.clone().unwrap_or("")
+        if base.is_empty() || !bases.contains(base) { continue }
+        let group = children.remove(base) ?? []
+        group.push(i)
+        children.insert(base, move group)
+    }
+    let shared = false
+    for i in 0..choices.len() {
+        let base = choices[i].base.clone().unwrap_or("")
+        if !base.is_empty() && bases.contains(base) { continue }
         let name = choices[i].alias.clone()
         items.push(Item { id: FIRST_MODEL + i.to_u32(), flags: if name == current { off + ITEM_CHECKED } else { off }, label: name })
+        if children.remove(choices[i].alias) is .Some(group) {
+            if choices[i].alias == current { shared = true }
+            for j in group {
+                items.push(Item { id: FIRST_MODEL + j.to_u32(), flags: off + ITEM_ADAPTER, label: choices[j].alias.clone() })
+            }
+        }
     }
     if choices.is_empty() {
         items.push(Item { id: 0, flags: ITEM_DISABLED, label: "No models in the config" })
         items.push(Item { id: FOLDER, label: "Choose Basalt folder..." })
         items.push(Item { id: CONFIG, label: "Open config" })
     }
-    if color(state) == LOADED { items.push(Item { id: UNLOAD, flags: off + ITEM_GROUP, label: "Unload model" }) }
+    if color(state) == LOADED {
+        items.push(Item { id: UNLOAD, flags: off + ITEM_GROUP, label: if shared { "Unload shared engine" } else { "Unload model" } })
+    }
     items
 }
 

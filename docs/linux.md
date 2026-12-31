@@ -57,6 +57,12 @@ python3 -m unittest -v linux/tests/test_basalt_ctl.py
 - **Keyboard inside the panel:** `m` toggles the model list, `j`/`k` or `Up`/`Down` moves through items, `Enter`/`Space` activates, `s`/`1` switches to Simple view, `a`/`2` switches to Advanced view, `w` opens Web UI, `r` refreshes, and `Esc` closes the open drawer or panel.
 - **IPC toggle:** `omarchy-shell io.github.deeno13.basalt-tray toggle`
 
+### Adapter aliases
+
+Omarchy lists each **Adapter** below its base, even if it comes first in `basalt_config.json`. Click an alias or select it with the keyboard to load the shared engine. The checkmark stays on the base. **Unload shared engine** affects every alias on that base. Your client chooses the adapter per request with the `model` field.
+
+The helper keeps the original `config-info` list of `models` and adds `modelBases`, a mapping from adapter aliases to base names. For live status and verified stop, it uses the server’s `parent` links to listed bases. Stop checks for loading rows before requesting one unload per loaded engine.
+
 ### Widget Settings (`~/.config/omarchy/shell.json`)
 
 | Key | Type | Default | Description |

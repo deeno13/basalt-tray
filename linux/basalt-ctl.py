@@ -253,17 +253,21 @@ def no_ui_from_config(cfg: dict[str, Any]) -> bool:
     )
 
 
-def model_aliases_from_config(cfg: dict[str, Any]) -> list[str]:
+def model_choices(cfg: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
     models = cfg.get("models")
     if not isinstance(models, list):
-        return []
+        return [], {}
     aliases: list[str] = []
+    bases: dict[str, str] = {}
     for entry in models[:MAX_MODELS]:
         if isinstance(entry, dict):
             alias = entry.get("alias")
             if isinstance(alias, str) and 0 < len(alias) <= MAX_ALIAS_LEN:
                 aliases.append(alias)
-    return aliases
+                base = entry.get("base")
+                if isinstance(base, str) and 0 < len(base) <= MAX_ALIAS_LEN:
+                    bases[alias] = base
+    return aliases, bases
 
 
 class _DeadlineRawIO(io.RawIOBase):
@@ -520,11 +524,16 @@ def parse_models_response(text: str) -> tuple[int, list[dict[str, Any]]]:
     return OK, valid
 
 
-def active_model(rows: list[dict[str, Any]]) -> str:
+def loaded_engines(rows: list[dict[str, Any]]) -> list[str]:
+    # Use only the running server's relationships. Config edits take effect on restart.
+    bases = {row["id"] for row in rows if not row.get("parent")}
+    engines = {}
     for row in rows:
         if row["status"]["value"] == "loaded":
-            return row["id"]
-    return ""
+            parent = row.get("parent")
+            name = parent if isinstance(parent, str) and parent and parent in bases else row["id"]
+            engines[name] = None
+    return list(engines)
 
 
 def _num(val: Any) -> float | None:
@@ -991,25 +1000,23 @@ def stop_server(
     if mcode != OK:
         return UNVERIFIED
 
-    for row in rows:
-        status_val = row["status"]["value"]
-        if status_val == "loading":
+    if any(row["status"]["value"] == "loading" for row in rows):
+        return NOT_STOPPED
+    for name in loaded_engines(rows):
+        payload = json.dumps({"model": name})
+        ucode, ubody = _request_bounded(
+            client,
+            port,
+            "/v1/unload",
+            payload,
+            STOP_STEP_TIMEOUT_S,
+            deadline,
+            now_fn,
+        )
+        if ucode == TIMED_OUT:
+            return TIMED_OUT
+        if ucode != OK or not ubody:
             return NOT_STOPPED
-        if status_val == "loaded":
-            payload = json.dumps({"model": row["id"]})
-            ucode, ubody = _request_bounded(
-                client,
-                port,
-                "/v1/unload",
-                payload,
-                STOP_STEP_TIMEOUT_S,
-                deadline,
-                now_fn,
-            )
-            if ucode == TIMED_OUT:
-                return TIMED_OUT
-            if ucode != OK or not ubody:
-                return NOT_STOPPED
 
     pcode, pbody = _request_bounded(
         client,
@@ -1088,7 +1095,8 @@ def poll_status(
     if mcode != OK:
         return {"code": REFUSED, "phase": "unavailable", "loaded": "", "figures": None, "message": ""}
 
-    name = active_model(rows)
+    engines = loaded_engines(rows)
+    name = engines[0] if engines else ""
     figures = blank_figures(name)
     fcode, fbody = _request_bounded(client, port, "/metrics", "", GET_TIMEOUT_S, deadline, now_fn)
     metrics_msg = ""
@@ -1104,6 +1112,7 @@ def poll_status(
         "metrics_code": fcode,
         "phase": "loaded" if name else "idle",
         "loaded": name,
+        "shared": any(name and row.get("parent") == name for row in rows),
         "figures": figures,
         "message": metrics_msg,
     }
@@ -1125,7 +1134,7 @@ def format_waybar(status: dict[str, Any], port: int, show_rate: bool = False) ->
     figs = status.get("figures")
 
     if phase == "loaded":
-        headline = f"Loaded: {loaded}"
+        headline = f"Shared engine loaded: {loaded}" if status.get("shared") else f"Loaded: {loaded}"
         css_class = "loaded"
         icon = "◆"
     elif phase == "idle":
@@ -1296,6 +1305,7 @@ def main(argv: list[str] | None = None) -> int:
     proc = LinuxProcessControl()
 
     if args.cmd == "config-info":
+        aliases, bases = model_choices(cfg)
         info = {
             "root": str(root),
             "rootSource": root_source,
@@ -1303,7 +1313,8 @@ def main(argv: list[str] | None = None) -> int:
             "enginePath": str(eng_path),
             "logDir": str(logs),
             "port": port,
-            "models": model_aliases_from_config(cfg),
+            "models": aliases,
+            "modelBases": bases,
             "configExists": cfg_path.is_file(),
             "engineExists": eng_path.is_file(),
             "advanced": bool(prefs.get("advanced", False)),

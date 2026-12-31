@@ -60,16 +60,8 @@ Item {
     var _map = host ? host.i18nMap : null
     void _lang
     void _map
-    var rows = []
     var list = host.configModels || []
-    for (var i = 0; i < list.length; i++) {
-      rows.push({
-        kind: "model",
-        alias: list[i],
-        label: Model.sanitizePlainText(list[i], Model.MAX_ALIAS_LEN),
-        checked: list[i] === host.loadedModel
-      })
-    }
+    var rows = Model.modelRows(list, host.configBases, host.loadedModel)
     if (list.length === 0) {
       rows.push({
         kind: "empty",
@@ -83,7 +75,9 @@ Item {
       }
     }
     if (isLoaded) {
-      rows.push({ kind: "unload", alias: host.loadedModel, icon: "\u{F01EA}", label: content.t("modelList.unload"), divider: true })
+      var shared = rows.some(function(row) { return row.checked && row.shared })
+      rows.push({ kind: "unload", alias: host.loadedModel, icon: "\u{F01EA}",
+        label: content.t(shared ? "modelList.unloadShared" : "modelList.unload"), divider: true })
     }
     return rows
   }
@@ -137,6 +131,7 @@ Item {
     if (modelListOpen) {
       host.refreshConfig()
       listCursor = initialRowIndex(modelRows)
+      Qt.callLater(revealModelRow)
     } else {
       listCursor = -1
     }
@@ -159,6 +154,15 @@ Item {
     return -1
   }
 
+  function revealModelRow() {
+    if (!modelListOpen || listCursor < 0) return
+    var item = modelRepeater.itemAt(listCursor)
+    if (!item) return
+    if (item.y < modelFlick.contentY) modelFlick.contentY = item.y
+    else if (item.y + item.height > modelFlick.contentY + modelFlick.height)
+      modelFlick.contentY = item.y + item.height - modelFlick.height
+  }
+
   function moveListCursor(delta) {
     var rows = modelListOpen ? modelRows : (moreMenuOpen ? moreRows : null)
     if (!rows || rows.length === 0) return
@@ -167,6 +171,7 @@ Item {
       idx = idx < 0 ? (delta > 0 ? 0 : rows.length - 1) : (idx + delta + rows.length) % rows.length
       if (!rows[idx].disabled) {
         listCursor = idx
+        if (modelListOpen) revealModelRow()
         return
       }
     }
@@ -1196,6 +1201,7 @@ Item {
           spacing: Style.space(2)
 
           Repeater {
+            id: modelRepeater
             model: content.modelRows
 
             delegate: Column {
@@ -1229,7 +1235,7 @@ Item {
 
                 Row {
                   anchors.fill: parent
-                  anchors.leftMargin: Style.space(10)
+                  anchors.leftMargin: Style.space(modelData.adapter ? 30 : 10)
                   anchors.rightMargin: Style.space(10)
                   spacing: Style.space(10)
 
@@ -1287,17 +1293,17 @@ Item {
                     font.bold: !!modelData.checked
                     elide: Text.ElideRight
                     anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - Style.space(16) - (checkGlyph.visible ? checkGlyph.implicitWidth + Style.space(10) : 0) - Style.space(10)
+                    width: Math.max(0, parent.width - Style.space(26) - (checkGlyph.visible ? checkGlyph.implicitWidth + Style.space(10) : 0))
                   }
 
                   Text {
                     id: checkGlyph
-                    visible: !!modelData.checked
+                    visible: !!modelData.checked || !!modelData.adapter
                     textFormat: Text.PlainText
-                    text: "\u{F012C}"
-                    color: content.online
+                    text: modelData.adapter ? content.t("modelList.adapter") : "\u{F012C}"
+                    color: modelData.adapter ? content.muted : content.online
                     font.family: content.uiFont
-                    font.pixelSize: Style.font.icon
+                    font.pixelSize: modelData.adapter ? Style.font.bodySmall : Style.font.icon
                     anchors.verticalCenter: parent.verticalCenter
                   }
                 }

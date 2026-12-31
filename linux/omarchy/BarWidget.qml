@@ -79,6 +79,7 @@ Panel {
   property bool engineExists: false
   property int port: Model.DEFAULT_PORT
   property var configModels: []
+  property var configBases: ({})
 
   // Live server telemetry state
   property string phase: "checking"   // checking | stopped | unavailable | idle | loaded
@@ -181,6 +182,7 @@ Panel {
     var parsed = Model.parseConfig(raw)
     port = parsed.port
     configModels = parsed.models
+    configBases = parsed.modelBases || {}
   }
 
   function pollNow() {
@@ -206,7 +208,7 @@ Panel {
     actionRunner._timedOut = false
     var args = ctlBaseArgs()
     args.push(cmd)
-    if (targetAlias) args.push(targetAlias)
+    if (targetAlias) args.push("--", targetAlias)
     actionRunner.command = args
     actionRunner.running = true
     actionDeadlineTimer.interval = Model.actionDeadlineMs(cmd)
@@ -308,13 +310,19 @@ Panel {
             if (typeof info.port === "number" && info.port >= 1 && info.port <= 65535) root.port = Math.floor(info.port)
             if (Array.isArray(info.models)) {
               var bounded = []
+              var bases = Object.create(null)
               var cap = Math.min(info.models.length, Model.MAX_MODELS)
               for (var i = 0; i < cap; i++) {
                 if (typeof info.models[i] === "string" && info.models[i].length > 0 && info.models[i].length <= Model.MAX_ALIAS_LEN) {
                   bounded.push(info.models[i])
+                  var base = info.modelBases && info.modelBases[info.models[i]]
+                  if (typeof base === "string" && base.length > 0 && base.length <= Model.MAX_ALIAS_LEN) {
+                    bases[info.models[i]] = base
+                  }
                 }
               }
               root.configModels = bounded
+              root.configBases = bases
             }
             if (!root._viewInitialized && root.defaultViewSetting === "auto" && info.hasSavedView) {
               root.advancedView = !!info.advanced

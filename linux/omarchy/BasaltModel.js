@@ -64,6 +64,8 @@ var DEFAULT_STRINGS = {
   "modelList.emptyConfig": "No models in basalt_config.json",
   "modelList.missingFolder": "Basalt folder not found",
   "modelList.unload": "Unload model",
+  "modelList.adapter": "Adapter",
+  "modelList.unloadShared": "Unload shared engine",
   "action.startServer": "Start server",
   "action.stopServer": "Stop server",
   "action.openConfig": "Open config",
@@ -182,19 +184,55 @@ function parseConfig(text) {
       if (typeof p === "number" && Math.floor(p) === p && p >= 1 && p <= 65535) port = p
     }
     var models = []
+    var bases = Object.create(null)
     if (Array.isArray(cfg.models)) {
       var cap = Math.min(cfg.models.length, MAX_MODELS)
       for (var i = 0; i < cap; i++) {
         var entry = cfg.models[i]
         if (entry && typeof entry === "object" && typeof entry.alias === "string" && entry.alias.length > 0 && entry.alias.length <= MAX_ALIAS_LEN) {
           models.push(entry.alias)
+          if (typeof entry.base === "string" && entry.base.length > 0 && entry.base.length <= MAX_ALIAS_LEN) {
+            bases[entry.alias] = entry.base
+          }
         }
       }
     }
-    return { port: port, models: models }
+    return { port: port, models: models, modelBases: bases }
   } catch (e) {
     return { port: DEFAULT_PORT, models: [] }
   }
+}
+
+// Keep the original alias for load commands. Only the label is display text.
+function modelRows(aliases, bases, loaded) {
+  var groups = new Map()
+  for (var i = 0; i < aliases.length; i++) {
+    var name = aliases[i]
+    if (!bases || typeof bases[name] !== "string" || !bases[name]) groups.set(name, [])
+  }
+  var rows = []
+  for (var j = 0; j < aliases.length; j++) {
+    var alias = aliases[j]
+    var parent = bases && groups.get(bases[alias])
+    var row = {
+      kind: "model", alias: alias, label: sanitizePlainText(alias, MAX_ALIAS_LEN),
+      adapter: !!parent, checked: !parent && alias === loaded
+    }
+    if (parent) parent.push(row)
+    else rows.push(row)
+  }
+  var result = []
+  for (var k = 0; k < rows.length; k++) {
+    var base = rows[k]
+    result.push(base)
+    var children = groups.get(base.alias)
+    if (children && children.length) {
+      base.shared = true
+      for (var n = 0; n < children.length; n++) result.push(children[n])
+      groups.delete(base.alias)
+    }
+  }
+  return result
 }
 
 function actionDeadlineMs(cmd) {
@@ -304,6 +342,8 @@ function parseModelsResponse(text) {
       return { ok: false, loaded: "", loading: false }
     }
     var loaded = ""
+    var parent = ""
+    var bases = new Set()
     var loading = false
     for (var i = 0; i < parsed.data.length; i++) {
       var row = parsed.data[i]
@@ -313,10 +353,14 @@ function parseModelsResponse(text) {
       if (!row.status || typeof row.status.value !== "string" || typeof row.id !== "string" || row.id.length > MAX_ALIAS_LEN) {
         return { ok: false, loaded: "", loading: false }
       }
-      if (row.status.value === "loaded" && !loaded) loaded = row.id
+      if (!row.parent) bases.add(row.id)
+      if (row.status.value === "loaded" && !loaded) {
+        loaded = row.id
+        parent = row.parent
+      }
       if (row.status.value === "loading") loading = true
     }
-    return { ok: true, loaded: loaded, loading: loading }
+    return { ok: true, loaded: parent && bases.has(parent) ? parent : loaded, loading: loading }
   } catch (e) {
     return { ok: false, loaded: "", loading: false }
   }

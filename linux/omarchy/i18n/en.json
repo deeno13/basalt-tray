@@ -23,6 +23,8 @@
   "modelList.emptyConfig": "No models in basalt_config.json",
   "modelList.missingFolder": "Basalt folder not found",
   "modelList.unload": "Unload model",
+  "modelList.adapter": "Adapter",
+  "modelList.unloadShared": "Unload shared engine",
   "action.startServer": "Start server",
   "action.stopServer": "Stop server",
   "action.openConfig": "Open config",

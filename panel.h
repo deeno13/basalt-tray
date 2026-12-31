@@ -476,17 +476,20 @@ static void draw_button(const Layout *l, int i) {
         label(x+27, 0, 80, h-1, 14, UI, fg, DT_LEFT, i == WEB_UI ? L"Web UI" : L"More");
     } else if (row) {
         BOOL checked = item->flags & ITEM_CHECKED;
+        BOOL adapter = item->flags & ITEM_ADAPTER;
         if (item->id == UNLOAD) { // Unload has no glyph in the Windows 10 icon font.
             polygon((Point[]){ {X(19),Y(11)}, {X(25),Y(19)}, {X(13),Y(19)} }, 3, fg);
             box(13, 22, 12, 2, 0, fg);
         } else if (item->id >= FIRST_MODEL) {
-            hexagon(19, h/2, 6, checked ? colors.online : mix(colors.edge, colors.muted, hot));
+            hexagon(adapter ? 39 : 19, h/2, 6, checked ? colors.online : mix(colors.edge, colors.muted, hot));
+            if (adapter) label(w-80, 0, 68, h-1, 13, UI, colors.muted, DT_RIGHT, L"Adapter");
             if (checked) stroke((Point[]){ {X(w-28),Y(h/2)}, {X(w-24),Y(h/2+4)}, {X(w-16),Y(h/2-5)} }, 3, 1.75, colors.online);
         } else {
             label(9, 1, 20, h, 15, GLYPH, fg, DT_CENTER, command_glyph(item->id));
             if (checked) stroke((Point[]){ {X(w-28),Y(h/2)}, {X(w-24),Y(h/2+4)}, {X(w-16),Y(h/2-5)} }, 3, 1.75, colors.online);
         }
-        label(38, 0, w-(checked ? 74 : 48), h-1, 14, UI, fg, DT_LEFT, item->text);
+        if (adapter) label(58, 0, w-144, h-1, 14, UI, fg, DT_LEFT, item->text);
+        else label(38, 0, w-(checked ? 74 : 48), h-1, 14, UI, fg, DT_LEFT, item->text);
     }
     panel.ox = ox;
     panel.oy = oy;
@@ -605,6 +608,7 @@ static void place(void) {
             const Item *item = item_at(&panel.list, i-ROW);
             wchar_t name[300];
             swprintf_s(name, ARRAYSIZE(name),
+                       item->flags & ITEM_ADAPTER ? L"%ls, adapter, shared engine" :
                        !(item->flags & ITEM_CHECKED) ? L"%ls" : item->id >= FIRST_MODEL ? L"%ls, loaded" : L"%ls, enabled",
                        item->text);
             SetWindowTextW(panel.button[i], name);

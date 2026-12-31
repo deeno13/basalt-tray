@@ -227,6 +227,31 @@ test "stopping gives up on a claimed server that does not list its models" {
     }
 }
 
+test "a loaded adapter reports its base and verified stop unloads each engine once" {
+    let adapter = row("Alias", "loaded")
+    adapter.parent = .Some("Base")
+    let other = row("Second", "loaded")
+    other.parent = .Some("Base")
+    let rows: Vec<Model> = [adapter, row("B", "loaded"), row("Base", "loaded"), other]
+    assert active(Models { data: rows.clone() }) == "Base"
+    assert active(Models { data: [rows[0].clone()] }) == "Alias"
+    provide { Server.Fake } {
+        FakeControl.set(Fake { rows: rows.clone() })
+        assert job(LOAD, "Alias") == 0
+        assert FakeControl.log() == r#"/v1/models, OPTIONS /v1/load, /v1/load {"model":"Alias"}"#
+        FakeControl.set(Fake { rows: rows.clone() })
+        assert job(STOP, "") == 0
+        assert FakeControl.log() == r#"claim, OPTIONS /v1/load, /v1/models, /v1/unload {"model":"Base"}, /v1/unload {"model":"B"}, /pause {"unload":true}, kill 7, release 7"#
+        FakeControl.set(Fake { rows: rows.clone(), unloads: false })
+        assert job(STOP_EXIT, "") == NOT_STOPPED
+        assert FakeControl.log() == r#"claim, OPTIONS /v1/load, /v1/models, /v1/unload {"model":"Base"}, release 7"#
+        rows[3].status.value = "loading"
+        FakeControl.set(Fake { rows: rows.clone() })
+        assert job(STOP, "") == NOT_STOPPED
+        assert FakeControl.log() == "claim, OPTIONS /v1/load, /v1/models, release 7"
+    }
+}
+
 test "stopping leaves a loading server alone" {
     provide { Server.Fake } {
         FakeControl.set(Fake { rows: [row("A", "unloaded"), row("B", "loading")] })

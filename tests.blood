@@ -226,6 +226,19 @@ priv fn said(act: Act) -> str {
     }
 }
 
+test "adapters follow their base in config order but keep their original command IDs" {
+    let cfg = std.json.decode<Config>(r#"{"models":[{"alias":"A & B","base":"Q","adapter":"a.gguf"},{"alias":"Other","model":"m.basalt","adapter":"always.gguf"},{"alias":"Q","model":"q.basalt"},{"alias":"Q-2","base":"Q","adapter":["b.gguf"]},{"alias":"Unknown","base":"Missing"}]}"#)?
+    let state = State { phase: .Loaded("Q") }
+    let items = model_items(state, cfg.models)
+    assert listed(items) == "101 0 Other\n102 8 Q\n100 4 A & B\n103 4 Q-2\n104 0 Unknown\n5 2 Unload shared engine"
+    assert said(chosen(state, items[2].id, cfg.models)) == "run 4 A & B"
+    assert said(chosen(state, items[1].id, cfg.models)) == "run 4 Q"
+    assert said(chosen(state, items[5].id, cfg.models)) == "run 5 Q"
+    state.pending = LOAD
+    assert model_items(state, cfg.models)[2].flags == ITEM_DISABLED + ITEM_ADAPTER
+    assert said(chosen(state, items[2].id, cfg.models)) == "stay"
+}
+
 test "a chosen model is loaded by its alias, and a stale choice does nothing" {
     let choices: Vec<Preset> = [Preset { alias: "A" }, Preset { alias: "B" }]
     let state = State { phase: .Loaded("A") }
