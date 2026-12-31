@@ -192,8 +192,13 @@ function parseConfig(text) {
     if (!cfg || typeof cfg !== "object") return { port: DEFAULT_PORT, models: [] }
     var port = DEFAULT_PORT
     if (cfg.server && typeof cfg.server === "object") {
-      var p = cfg.server.port
-      if (typeof p === "number" && Math.floor(p) === p && p >= 1 && p <= 65535) port = p
+      for (var key in cfg.server) {
+        if (key.trim().toLowerCase().replace(/^--/, "") !== "port") continue
+        var p = cfg.server[key]
+        if (typeof p === "string" && /^\d+$/.test(p.trim())) p = Number(p)
+        if (typeof p === "number" && Math.floor(p) === p && p >= 1 && p <= 65535) port = p
+        break
+      }
     }
     var models = []
     if (Array.isArray(cfg.models)) {

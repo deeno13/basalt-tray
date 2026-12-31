@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -212,6 +212,16 @@ class ConfigAndTelemetryTests(unittest.TestCase):
     def test_port_fallback(self):
         for text in ("", "{}", '{"server":{}}', '{"server":{"port":0}}', '{"server":{"port":65536}}', '{"server":{"port":"bad"}}'):
             self.assertEqual(ctl.server_port_from_config(ctl.parse_config_text(text)), 8080)
+        for invalid in (True, False, "0", "-1", "65536", "1.5"):
+            self.assertEqual(ctl.server_port_from_config({"server": {"port": invalid}}), 8080)
+
+    def test_string_api_port_does_not_target_the_web_listener(self):
+        for key in ("port", " --PORT "):
+            cfg = {"server": {key: "9123", "web-port": 8080}}
+            self.assertEqual(ctl.server_port_from_config(cfg), 9123)
+            self.assertTrue(ctl.api_only_from_config(cfg))
+            cfg["server"]["web-port"] = "9123"
+            self.assertFalse(ctl.api_only_from_config(cfg))
 
     def test_poll_figures_idle_fallback_and_multi_gpu(self):
         body = json.dumps({
@@ -377,6 +387,47 @@ class ServerControlStateMachineTests(unittest.TestCase):
                 self.assertEqual("kill 4242" in fake.log, delay == 9)
                 self.assertEqual(fake.log[-1], "/wake {}")
                 self.assertEqual(fake.clock, 45 if wakes is None else 40)
+
+    def test_slow_owner_rescan_abandons_partial_match_and_wakes(self):
+        proc = ctl.LinuxProcessControl(Path("/fixture"))
+        tcp = "header\n0: 0100007F:1F90 0:0 0A 0 0 0 0 0 12345\n"
+
+        for slow in ("processes", "fds"):
+            with self.subTest(slow=slow):
+                fake = FakeServer(rows=[row("A", "unloaded")])
+
+                def claim(*args):
+                    fake.sleep(35)
+                    return 4242
+
+                def entries(path):
+                    if path == proc.proc_root:
+                        yield SimpleNamespace(name="4242", path="/fixture/4242")
+                        yield SimpleNamespace(name="5555", path="/fixture/5555")
+                        if slow != "processes":
+                            return
+                    elif str(path) == "/fixture/4242/fd":
+                        yield "owner"
+                        return
+                    elif slow != "fds":
+                        return
+                    for _ in range(12):
+                        fake.sleep(1)
+                        yield SimpleNamespace(name="other")
+
+                with (
+                    patch.object(proc, "claim", claim),
+                    patch.object(Path, "read_text", return_value=tcp),
+                    patch.object(ctl.os, "scandir", lambda path: nullcontext(entries(path))),
+                    patch.object(ctl.os, "readlink", lambda fd: "socket:[12345]" if fd == "owner" else ""),
+                    patch.object(ctl.time, "monotonic", fake.now),
+                    patch.object(ctl.os, "kill") as kill,
+                ):
+                    code = ctl.stop_server(8080, Path("/fixture"), fake, proc, fake.sleep, fake.now)
+                kill.assert_not_called()
+                self.assertEqual(code, ctl.NOT_STOPPED)
+                self.assertEqual(fake.log[-1], "/wake {}")
+                self.assertEqual(fake.clock, 40)
 
     def test_stop_busy_pause_wakes_without_killing(self):
         fake = FakeServer(rows=[row("A", "unloaded")], pause='{"unload":"busy"}', wakes=2)
@@ -562,10 +613,11 @@ class ListenerCompatibilityTests(unittest.TestCase):
         self.opened.assert_called_once_with(f"http://127.0.0.1:{self.port}/")
 
     def test_offline_split_port_blocks_implicit_launch_but_allows_start_and_live_override(self):
-        with patch.object(ctl.LoopbackClient, "request", return_value=(ctl.UNREACHABLE, "")), \
+        with patch.object(ctl.LoopbackClient, "request", return_value=(ctl.UNREACHABLE, "")) as request, \
              patch.object(ctl.LinuxProcessControl, "launch", return_value=False) as launch:
             for args in [("open-web",), ("load", "B & C"), ("unload", "B & C")]:
-                self.assertEqual(self.command(*args, web_port=9001)[0], ctl.API_ONLY)
+                self.assertEqual(self.command(*args, port="9123", web_port=8080)[0], ctl.API_ONLY)
+                self.assertEqual(request.call_args.args[0], 9123)
             self.opened.assert_not_called()
             launch.assert_not_called()
             self.assertEqual(self.command("start", web_port=9001)[0], ctl.REFUSED)

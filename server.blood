@@ -75,14 +75,28 @@ priv fn config_json(text: str) -> str {
     out.to_str() ?? ""
 }
 
+priv fn option_name(raw: str) -> str {
+    let key = std.text.ascii_lower_str(raw.trim())
+    key.strip_prefix("--") ?? key
+}
+
+priv fn config_port(value: std.json.Cursor) -> Option<u16> {
+    let n = value.as_u64() ?? (std.num.parse_u64((value.as_str() ?? "").trim()) ?? return .None)
+    if n <= 65535 { .Some(n.to_u16()) } else { .None }
+}
+
 priv fn server_port(text: str) -> u16 {
     let config = std.json.Cursor.new(std.bytes.of_str(text))
     let server = config.field("server") ?? return DEFAULT_PORT
-    let port = server.opt_u64("port") ?? return DEFAULT_PORT
-    match port {
-        .Some(n) if n > 0 && n <= 65535 => n.to_u16(),
-        _ => DEFAULT_PORT,
+    let step = server.next_field() ?? return DEFAULT_PORT
+    while step is .Some(field) {
+        if option_name(field.key_str() ?? "") == "port" {
+            let port = config_port(field.value).unwrap_or(DEFAULT_PORT)
+            return if port == 0 { DEFAULT_PORT } else { port }
+        }
+        step = server.next_field() ?? return DEFAULT_PORT
     }
+    DEFAULT_PORT
 }
 
 priv fn configured_api_only(text: str) -> bool {
@@ -90,12 +104,12 @@ priv fn configured_api_only(text: str) -> bool {
     let server = config.field("server") ?? return false
     let step = server.next_field() ?? return false
     while step is .Some(field) {
-        let key = std.text.ascii_lower_str((field.key_str() ?? "").trim())
-        let name = key.strip_prefix("--") ?? key
+        let name = option_name(field.key_str() ?? "")
         if (name == "no-ui" || name == "no_ui") && (field.value.as_bool() ?? false) { return true }
         if name == "web-port" || name == "web_port" {
-            let port = field.value.as_u64() ?? (std.num.parse_u64((field.value.as_str() ?? "").trim()) ?? 65536)
-            if port <= 65535 && port != server_port(text).to_u64() { return true }
+            if config_port(field.value) is .Some(port) {
+                if port != server_port(text) { return true }
+            }
         }
         step = server.next_field() ?? return false
     }

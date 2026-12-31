@@ -61,6 +61,14 @@ test "config comments preserve quoted URLs, escaped quotes and the control port"
     assert config.models[0].alias == "a\"//b https://example.org"
 }
 
+test "a string API port is distinct from the default web port" {
+    let config = r#"{"server":{"port":"9123","web-port":8080}}"#
+    assert server_port(config) == 9123
+    assert configured_api_only(config)
+    assert server_port(r#"{"server":{" --PORT ":"9123"}}"#) == 9123
+    assert !configured_api_only(r#"{"server":{"port":"9123","web_port":9123}}"#)
+}
+
 test "an absent or unusable server port falls back to 8080" {
     assert web_url(server_port("")) == "http://127.0.0.1:8080/"
     assert server_port("{}") == 8080
@@ -68,6 +76,8 @@ test "an absent or unusable server port falls back to 8080" {
     assert server_port(r#"{"server":{"port":0}}"#) == 8080
     assert server_port(r#"{"server":{"port":65536}}"#) == 8080
     assert server_port(r#"{"server":{"port":"bad"}}"#) == 8080
+    assert server_port(r#"{"server":{"port":true}}"#) == 8080
+    assert server_port(r#"{"server":{"port":"65536"}}"#) == 8080
 }
 
 test "the selected alias comes from the loaded row, not the first preset" {
