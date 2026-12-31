@@ -239,8 +239,8 @@ def check_routes(rep: Report, bundle: Bundle) -> None:
     a = "routes"
     tree = bundle.ast("serve/handler.py")
     web = strings(top_assignment(tree, "WEB_PATHS"))
-    required = {"", "/load", "/unload", "/sleep", "/wake", "/pause", "/models/load", "/models/unload", "/v1/load", "/v1/unload"}
-    rep.check(a, required <= web, f"serve/handler.py WEB_PATHS is missing control/web paths: {', '.join(sorted(required - web))}")
+    required = {"", "/wake", "/pause", "/v1/load", "/v1/unload"}
+    rep.check(a, required <= web, f"serve/handler.py WEB_PATHS is missing tray-used web paths: {', '.join(sorted(required - web))}")
     for path in ("/v1/models", "/metrics"):
         rep.check(a, path not in web, f"{path} must not be web-only in WEB_PATHS; it must answer on API-only/split listeners")
     serves = find_function(tree, "_serves")
@@ -272,18 +272,17 @@ def check_routes(rep: Report, bundle: Bundle) -> None:
         rep.check(a, has_call(br, "page") or has_call(br, "web_files"),
                   "GET / must keep serving the Basalt Web UI page via web_files.page()")
 
-    load_br = branch(do_post, "POST", "/v1/load")
-    unload_br = branch(do_post, "POST", "/v1/unload")
-    br = load_br or unload_br
-    if br is not None:
+    for route, loader in (("/v1/load", "load"), ("/v1/unload", "unload")):
+        br = branch(do_post, "POST", route)
+        if br is None:
+            continue
         reads_model = any(
             isinstance(n, ast.Call) and call_name(n) == "get" and n.args and const_str(n.args[0]) == "model"
             for n in ast.walk(br)
         ) or any(isinstance(n, ast.Subscript) and const_str(n.slice) == "model" for n in ast.walk(br))
         rep.check(
-            a, reads_model and has_call(br, "load") and has_call(br, "unload")
-            and "status" in payload_keys(json_payloads(br, 200)),
-            "POST /v1/load and /v1/unload must read JSON `model`, call router load/unload and return HTTP 200 JSON `status`",
+            a, reads_model and has_call(br, loader) and "status" in payload_keys(json_payloads(br, 200)),
+            f"POST {route} must read JSON `model`, call router {loader} and return HTTP 200 JSON `status`",
         )
 
     br = branch(do_post, "POST", "/pause")

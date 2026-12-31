@@ -210,6 +210,15 @@ class ContractTests(unittest.TestCase):
         files = changed("serve/handler.py", '"/models/unload", "/v1/load", "/v1/unload"', '"/models/unload", "/v1/unload"')
         assert_finding(self, files, ADA, "routes", "WEB_PATHS")
 
+    def test_removed_unused_web_aliases_does_not_fail(self) -> None:
+        files = changed(
+            "serve/handler.py",
+            '{"", "/load", "/unload", "/sleep", "/wake", "/pause",\n                       "/models/load", "/models/unload", "/v1/load", "/v1/unload"}',
+            '{"", "/wake", "/pause", "/v1/load", "/v1/unload"}',
+        )
+        self.assertEqual(analyze(files, BASALT), [])
+        self.assertEqual(analyze(files, ADA), [])
+
     def test_changed_options_status_is_flagged(self) -> None:
         files = changed("serve/handler.py", "self.send_response(204)", "self.send_response(200)")
         assert_finding(self, files, BASALT, "routes", "OPTIONS")
