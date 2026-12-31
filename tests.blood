@@ -253,11 +253,21 @@ priv fn said(act: Act) -> str {
     }
 }
 
+test "an unnamed ordinary model does not hide named choices or shift selection" {
+    let choices = presets(r#"{"models":[{"model":"unnamed.basalt"},{"alias":"A  & B","base":"Q","adapter":"a.gguf"},{"alias":"Q","model":"q.basalt"}]}"#)
+    let state = State { phase: .Idle }
+    let items = model_items(state, choices)
+    assert listed(items) == "101 0 Q\n100 4 A  & B"
+    assert said(chosen(state, items[0].id, choices)) == "run 4 Q"
+    assert said(chosen(state, items[1].id, choices)) == "run 4 A  & B"
+    assert presets(r#"{"models":[{"model":"unnamed.basalt"}]}"#).is_empty()
+}
+
 test "adapters follow their base in config order but keep their original command IDs" {
     let cfg = std.json.decode<Config>(r#"{"models":[{"alias":"A & B","base":"Q","adapter":"a.gguf"},{"alias":"Other","model":"m.basalt","adapter":"always.gguf"},{"alias":"Q","model":"q.basalt"},{"alias":"Q-2","base":"Q","adapter":["b.gguf"]},{"alias":"Unknown","base":"Missing"}]}"#)?
     let state = State { phase: .Loaded("Q") }
     let items = model_items(state, cfg.models)
-    assert listed(items) == "101 0 Other\n102 8 Q\n100 4 A & B\n103 4 Q-2\n104 0 Unknown\n5 2 Unload shared engine"
+    assert listed(items) == "101 0 Other\n102 8 Q\n100 4 A & B\n103 4 Q-2\n104 0 Unknown\n5 2 Unload model"
     assert said(chosen(state, items[2].id, cfg.models)) == "run 4 A & B"
     assert said(chosen(state, items[1].id, cfg.models)) == "run 4 Q"
     assert said(chosen(state, items[5].id, cfg.models)) == "run 5 Q"

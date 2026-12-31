@@ -87,9 +87,24 @@ test("unordered adapter groups retain exact aliases and check only the engine", 
   assert.deepEqual(Array.from(rows, r => r.alias), ["Other", "Q", "A  <B>", "Q-2", "Unknown"]);
   assert.deepEqual(Array.from(rows, r => r.adapter), [false, false, true, true, false]);
   assert.deepEqual(Array.from(rows.filter(r => r.checked), r => r.alias), ["Q"]);
-  assert.equal(rows[1].shared, true);
   assert.notEqual(rows[2].label, rows[2].alias);
   assert.deepEqual(Array.from(Model.modelRows(cfg.models, undefined, ""), r => r.alias), [...cfg.models]);
+});
+
+test("live sharing survives missing metrics and stays independent of picker groups", () => {
+  const status = shared => Model.parseStatusPayload(JSON.stringify({
+    phase: "loaded", loaded: "Q", shared, figures: { ok: false },
+  }));
+  const live = status(true);
+  assert.equal(live.figures.shared, true);
+  assert.equal(live.figures.ok, false);
+  assert.equal(Model.modelRows(["Q"], {}, live.loaded).length, 1);
+
+  const ordinary = status(false);
+  const rows = Model.modelRows(["Variant", "Q"], { Variant: "Q" }, ordinary.loaded);
+  assert.equal(rows[1].adapter, true);
+  assert.equal(ordinary.figures.shared, false);
+  assert.equal(status(undefined).figures.shared, false);
 });
 
 test("model status resolves a listed parent without hiding a later loading row", () => {

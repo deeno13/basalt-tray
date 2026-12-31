@@ -75,9 +75,8 @@ Item {
       }
     }
     if (isLoaded) {
-      var shared = rows.some(function(row) { return row.checked && row.shared })
       rows.push({ kind: "unload", alias: host.loadedModel, icon: "\u{F01EA}",
-        label: content.t(shared ? "modelList.unloadShared" : "modelList.unload"), divider: true })
+        label: content.t(host.figures.shared ? "modelList.unloadShared" : "modelList.unload"), divider: true })
     }
     return rows
   }

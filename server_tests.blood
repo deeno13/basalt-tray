@@ -342,6 +342,26 @@ priv fn poll(size: u64) -> (u32, Figures) needs { Server } fails { std.json.Bad,
     (code, std.json.decode<Figures>(std.text.from_utf8_slice(out[0..end])?)?)
 }
 
+test "the unload label follows the live engine across config edits and missing metrics" {
+    provide { Server.Fake } {
+        let alias = row("Variant", "loaded")
+        alias.parent = .Some("Q")
+        FakeControl.set(Fake { rows: [alias, row("Q", "loaded")] })
+        let (_, shared) = poll(4096)?
+        let state = State {}
+        polled(mut state, 0, std.json.encode(shared))
+        let base = presets(r#"{"models":[{"alias":"Q"}]}"#)
+        assert listed(model_items(state, base)) == "100 8 Q\n5 2 Unload shared engine"
+        assert said(chosen(state, UNLOAD, base)) == "run 5 Q"
+
+        FakeControl.set(Fake { rows: [row("Q", "loaded")] })
+        let (_, ordinary) = poll(4096)?
+        polled(mut state, 0, std.json.encode(ordinary))
+        let grouped = presets(r#"{"models":[{"alias":"Q"},{"alias":"Variant","base":"Q"}]}"#)
+        assert listed(model_items(state, grouped)) == "100 8 Q\n101 4 Variant\n5 2 Unload model"
+    }
+}
+
 test "a startup metrics 503 leaves the alias intact and the next poll recovers" {
     provide { Server.Fake } {
         // WinHTTP maps all non-200 responses to Invalid, like a refused fake request.

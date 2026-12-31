@@ -28,8 +28,9 @@ priv fn current_root() -> str needs { Shell, std.sys.Env, std.sys.Fs } {
     resolve_root(try std.os.env("BASALT_TRAY_ROOT"), utf8_result(saved_buf, saved_n), utf8_result(exe_buf, exe_n))
 }
 
-priv fn presets() -> Vec<Preset> needs { Shell, std.sys.Fs, std.sys.Env } {
-    let config = std.json.decode<Config>(config_text_at(current_root())) ?? Config { models: [] }
+priv fn presets(text: str) -> Vec<Preset> {
+    let config = std.json.decode<Config>(text) ?? Config { models: [] }
+    config.models.retain { preset => !preset.alias.is_empty() }
     config.models
 }
 
@@ -153,7 +154,7 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
         if event == TICK || done != 0 { let _ = submit(0, POLL, "") }
         if event == SHOW_MODELS {
             // A click names a place in the list on screen, so keep the choices that list was made from.
-            let latest = presets()
+            let latest = presets(config_text_at(current_root()))
             if send(SHOW_MODELS, model_items(state, latest)) { choices = move latest }
         }
         if event == SHOW_COMMANDS { let _ = send(SHOW_COMMANDS, command_items(state, Shell.autostart_get() != 0)) }

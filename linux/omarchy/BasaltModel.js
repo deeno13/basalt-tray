@@ -246,7 +246,6 @@ function modelRows(aliases, bases, loaded) {
     result.push(base)
     var children = groups.get(base.alias)
     if (children && children.length) {
-      base.shared = true
       for (var n = 0; n < children.length; n++) result.push(children[n])
       groups.delete(base.alias)
     }
@@ -335,6 +334,8 @@ function parseStatusPayload(text) {
     var figs = (phase === "idle" || phase === "loaded")
       ? figuresFromCtl(data.figures, loaded)
       : blankFigures("")
+    // The running engine can still be shared after an edit to the config.
+    figs.shared = loaded !== "" && data.shared === true
     return {
       ok: true,
       code: code,

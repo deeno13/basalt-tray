@@ -125,7 +125,10 @@ priv fn api_only(port: u16, configured: bool) -> bool needs { Server } {
 }
 
 @derive(std.Json)
-priv struct Preset { alias: str, base: Option<str> = .None }
+priv struct Preset {
+    alias: str = "",
+    base: Option<str> = .None,
+}
 
 @derive(std.Json)
 priv struct Config { models: Vec<Preset> }
@@ -150,6 +153,7 @@ priv struct Pause { unload: str }
 @derive(std.Json)
 priv struct Figures {
     name: str,
+    shared: bool = false,
     ok: bool,
     vram_used: Option<u64>,
     vram_total: Option<u64>,
@@ -359,7 +363,10 @@ priv fn stop_server(port: u16, configured: bool) -> u32 needs { Server } {
 
 priv fn work(port: u16, configured: bool, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server } fails { Invalid, Offline } {
     if kind == POLL {
-        let name = active(models(port)?)
+        let rows = models(port)?
+        let name = active(rows)
+        // Sharing comes from the running server even when the file has changed.
+        let shared = !name.is_empty() && rows.data.any { row => row.parent is .Some(parent) && parent == name }
         // The figures are best-effort: a server that answers /v1/models but not /metrics
         // still reports its state, with ok false.
         let figures = try {
@@ -370,6 +377,7 @@ priv fn work(port: u16, configured: bool, kind: u32, alias: str, mut output: [u8
             Invalid {} => blank_figures(name),
             std.json.Bad {} => blank_figures(name),
         }
+        figures.shared = shared
         let text = std.json.encode(figures)
         let bytes = std.bytes.of_str(text)
         if bytes.len() + 1 > output.len() { fail Invalid {} }

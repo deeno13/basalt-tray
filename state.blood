@@ -149,14 +149,12 @@ priv fn model_items(state: State, choices: Vec<Preset>) -> Vec<Item> {
         group.push(i)
         children.insert(base, move group)
     }
-    let shared = false
     for i in 0..choices.len() {
         let base = choices[i].base.clone().unwrap_or("")
         if !base.is_empty() && bases.contains(base) { continue }
         let name = choices[i].alias.clone()
         items.push(Item { id: FIRST_MODEL + i.to_u32(), flags: if name == current { off + ITEM_CHECKED } else { off }, label: name })
         if children.remove(choices[i].alias) is .Some(group) {
-            if choices[i].alias == current { shared = true }
             for j in group {
                 items.push(Item { id: FIRST_MODEL + j.to_u32(), flags: off + ITEM_ADAPTER, label: choices[j].alias.clone() })
             }
@@ -168,6 +166,7 @@ priv fn model_items(state: State, choices: Vec<Preset>) -> Vec<Item> {
         items.push(Item { id: CONFIG, label: "Open config" })
     }
     if color(state) == LOADED {
+        let shared = state.figures is .Some(f) && f.shared
         items.push(Item { id: UNLOAD, flags: off + ITEM_GROUP, label: if shared { "Unload shared engine" } else { "Unload model" } })
     }
     items
