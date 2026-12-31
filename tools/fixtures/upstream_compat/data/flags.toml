@@ -1,8 +1,0 @@
-# Minimal fixture mirroring the server flag table shape in tagged upstream data/flags.toml.
-[server]
-port.flag = { type = "int", default = 8080 }
-config.flag = { value = "FILE", scope = "command-line", by_hand = true }
-lazy.flag = { action = "switch" }
-no-ui.flag = { action = "switch", by_hand = true }
-web-port.flag = { type = "int" }
-web-host.flag = { by_hand = true }

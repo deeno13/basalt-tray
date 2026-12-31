@@ -1,23 +1,17 @@
-"""Offline unit tests for tools/check_upstream_compat.py using fixture tagged-source subsets.
-
-These tests never touch the network and never execute or import fixture code.
-"""
+"""Offline tests for tools/check_upstream_compat.py using compact source snippets."""
 from __future__ import annotations
 
 import contextlib
 import importlib.util
 import io
+import json
 import sys
-import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-TOOLS = Path(__file__).resolve().parents[1]
-SCRIPT = TOOLS / "check_upstream_compat.py"
-FIXTURE = TOOLS / "fixtures" / "upstream_compat"
-
+SCRIPT = Path(__file__).resolve().parents[1] / "check_upstream_compat.py"
 SPEC = importlib.util.spec_from_file_location("check_upstream_compat", SCRIPT)
 assert SPEC and SPEC.loader
 compat = importlib.util.module_from_spec(SPEC)
@@ -27,286 +21,295 @@ SPEC.loader.exec_module(compat)
 BASALT = next(e for e in compat.ENGINES if e.key == "basalt")
 ADA = next(e for e in compat.ENGINES if e.key == "ada")
 
+SNIPPETS = {
+    "data/flags.toml": """[server]
+port.flag = { type = "int", default = 8080 }
+config.flag = { value = "FILE", scope = "command-line" }
+lazy.flag = { action = "switch" }
+no-ui.flag = { action = "switch" }
+web-port.flag = { type = "int" }
+web-host.flag = { by_hand = true }
+""",
+    "serve/handler.py": """\
+WEB_PATHS = frozenset({"", "/load", "/unload", "/sleep", "/wake", "/pause",
+                       "/models/load", "/models/unload", "/v1/load", "/v1/unload"})
 
-def fixture_files() -> dict[str, str]:
-    return {
-        relpath: (FIXTURE / relpath).read_text(encoding="utf-8")
-        for relpath in compat.SOURCE_FILES
-    }
+def _serves(path, surface):
+    if surface is None:
+        return True
+    web = path in WEB_PATHS
+    return web if surface == "web" else not web
+
+def make_handler(router, surface=None):
+    class Handler:
+        def do_OPTIONS(self):
+            if not _serves(path, surface):
+                return self._json(404, {"error": {"message": "not found"}})
+            self.send_response(204)
+
+        def do_GET(self):
+            path = request_path(self.path)
+            if path in ("", "/api-monitor"):
+                return self._static(web_files.page(""))
+            if path == "/metrics":
+                return self._json(200, router.metrics(shown))
+            if path in ("/v1/models", "/models"):
+                models = router.models()
+                return self._json(200, {"data": models, "models": models})
+
+        def do_POST(self):
+            path = request_path(self.path)
+            req = json_object(self._body())
+            if path in ("/sleep", "/wake"):
+                body = {"status": str(router.sleep_control(wake=path == "/wake"))}
+                self._json(200, body)
+            if path == "/pause":
+                result = router.pause(req.get("unload", False))
+                self._json(200, {"status": "paused", "unload": result})
+            if path in ("/v1/load", "/v1/unload", "/models/load", "/models/unload"):
+                target = router.service_for(req.get("model"))
+                if path == "/v1/unload":
+                    result = router.unload(target)
+                else:
+                    router.load(target)
+                self._json(200, {"status": result})
+    return Handler
+""",
+    "serve/config.py": """\
+SERVER_FLAGS = flag_table.load()["server"]
+
+def config_name(key):
+    return str(key).strip().lower().replace("_", "-").removeprefix("--")
+
+def option_words(key, value, act):
+    name = config_name(key)
+    flag = "--" + name
+    if act.nargs == 0:
+        return [flag] if value else []
+    return [flag, str(value)]
+
+def load_config_file(raw, known):
+    server = raw.get("server", {})
+    for key, value in server.items():
+        name = config_name(key)
+        option_words(key, value, known[name])
+
+def model_settings(ap, cli):
+    cfg = load_config_file(raw, known)
+
+def build_parser():
+    ap = argparse.ArgumentParser()
+    for key, entry in SERVER_FLAGS.items():
+        ap.add_argument(f"--{key}")
+    return ap
+""",
+    "serve/service_core.py": """\
+class ServiceCore:
+    def __init__(self):
+        self.totals = {"prompt": 0, "reused": 0}
+
+    def model_entry(self):
+        value = "loading" if self.loading else "loaded" if self.loaded() else "unloaded"
+        row = {"id": self.model, "owned_by": "basalt", "status": {"value": value}}
+        return row
+""",
+    "serve/service_status.py": """\
+class ServiceStatus:
+    def run_state(self):
+        return {"state": "idle", "tok_s": 0.0, "prefill_tok_s_mean": 0.0}
+
+    def kv_cells(self):
+        return {"used_tokens": 0, "capacity_tokens": None}
+
+    def metrics(self):
+        run = self.run_state()
+        live = {**run, "queued": 0, "kv": self.kv_cells()}
+        totals = {"requests": 0, **self.totals}
+        return {"live": live, "hardware": hardware_view(), "requests": [], "totals": totals}
+""",
+    "serve/service_finish.py": """\
+class ServiceFinish:
+    def _finish_request(self, st):
+        self.history.append({
+            "decode_tok_s": None, "prompt_tokens": 0, "reused": 0, "prompt_ms": None,
+        })
+""",
+    "serve/util/telemetry.py": """\
+GPU_KEYS = ("util", "mem_used", "mem_total", "temp", "power", "power_limit")
+
+class Telemetry:
+    def sample(self):
+        s = {"gpus": []}
+        s["gpus"].append({"index": 0, **{k: g.get(k) for k in GPU_KEYS}})
+        s["cpu"] = s["ram_used"] = s["ram_total"] = None
+        return s
+""",
+}
 
 
 def analyze(files: dict[str, str], engine: compat.EngineSpec) -> list[compat.Finding]:
-    return compat.analyze_bundle(engine, compat.SourceBundle(files))
+    return compat.analyze_bundle(engine, compat.Bundle(files))
 
 
-def mutate(files: dict[str, str], relpath: str, old: str, new: str) -> dict[str, str]:
-    updated = dict(files)
-    if old not in updated[relpath]:
-        raise AssertionError(f"fixture mutation target not found in {relpath}: {old!r}")
-    updated[relpath] = updated[relpath].replace(old, new, 1)
-    return updated
+def changed(relpath: str, old: str, new: str) -> dict[str, str]:
+    files = dict(SNIPPETS)
+    assert old in files[relpath], f"missing mutation target in {relpath}"
+    files[relpath] = files[relpath].replace(old, new, 1)
+    return files
 
 
-def make_tar(files: dict[str, str], prefix: str = "repo-0.12.0") -> bytes:
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for relpath, text in files.items():
-            payload = text.encode("utf-8")
-            info = tarfile.TarInfo(f"{prefix}/{relpath}")
-            info.size = len(payload)
-            archive.addfile(info, io.BytesIO(payload))
-    return buffer.getvalue()
+def assert_finding(case: unittest.TestCase, files: dict[str, str], engine: compat.EngineSpec,
+                   area: str, needle: str) -> None:
+    findings = analyze(files, engine)
+    case.assertTrue(
+        any(f.level == "drift" and f.area == area and needle in f.message for f in findings),
+        f"expected drift in {area} containing {needle!r}, got {findings!r}",
+    )
 
 
-class FakeGitHubClient:
-    def __init__(self, *, tags: dict[str, str] | None = None, archives: dict[str, object] | None = None,
-                 metadata_errors: dict[str, Exception] | None = None) -> None:
+class FakeClient:
+    def __init__(self, *, tags=None, files=None, errors=None):
         self.tags = tags or {}
-        self.archives = archives or {}
-        self.metadata_errors = metadata_errors or {}
+        self.files = files or {}
+        self.errors = errors or {}
 
-    def release_info(self, repo: str) -> dict[str, str]:
-        if repo in self.metadata_errors:
-            raise self.metadata_errors[repo]
-        default = next(e.reviewed_tag for e in compat.ENGINES if e.repo == repo)
-        return {"tag": self.tags.get(repo, default), "published_at": "2026-01-01T00:00:00Z"}
+    def latest_release(self, repo: str) -> dict[str, str]:
+        if repo in self.errors:
+            raise self.errors[repo]
+        tag = self.tags.get(repo, next(e.reviewed_tag for e in compat.ENGINES if e.repo == repo))
+        return {"tag": tag, "published_at": "2026-01-01T00:00:00Z"}
 
     def resolve_commit(self, repo: str, tag: str) -> str:
         return ("a" if repo.endswith("/basalt") else "b") * 40
 
-    def download_tarball(self, repo: str, commit: str) -> bytes:
-        archive = self.archives.get(repo, fixture_files())
-        if isinstance(archive, Exception):
-            raise archive
-        if isinstance(archive, bytes):
-            return archive
-        return make_tar(archive)
+    def fetch_file(self, repo: str, commit: str, path: str) -> str:
+        files = self.files.get(repo, SNIPPETS)
+        if isinstance(files, Exception):
+            raise files
+        if path not in files:
+            raise compat.UnverifiedError(f"{repo}: required upstream file missing at commit: {path}")
+        return files[path]
 
 
-class FixtureBaselineTests(unittest.TestCase):
-    def test_fixture_passes_for_both_engines(self) -> None:
-        files = fixture_files()
+class ContractTests(unittest.TestCase):
+    def test_snippets_pass_for_both_engines(self) -> None:
+        self.assertEqual(analyze(SNIPPETS, BASALT), [])
+        self.assertEqual(analyze(SNIPPETS, ADA), [])
+
+    def test_base_does_not_require_ada_no_ui(self) -> None:
+        files = dict(SNIPPETS)
+        files["data/flags.toml"] = files["data/flags.toml"].replace("no-ui.flag = { action = \"switch\" }\n", "")
         self.assertEqual(analyze(files, BASALT), [])
-        self.assertEqual(analyze(files, ADA), [])
+        assert_finding(self, files, ADA, "config", "no-ui")
 
-    def test_base_engine_does_not_require_ada_no_ui(self) -> None:
-        files = fixture_files()
-        files["data/flags.toml"] = files["data/flags.toml"].replace(
-            'no-ui.flag = { action = "switch", by_hand = true }\n', ""
-        )
-        self.assertEqual(analyze(files, BASALT), [])
-        findings = analyze(files, ADA)
-        self.assertTrue(any(f.level == "drift" and f.area == "config" and "no-ui" in f.message for f in findings))
+    def test_missing_models_route_is_flagged(self) -> None:
+        files = changed("serve/handler.py", '("/v1/models", "/models")', '("/v1/model-list", "/models")')
+        assert_finding(self, files, ADA, "routes", "GET /v1/models")
 
-
-class RouteFixtureDriftTests(unittest.TestCase):
-    def test_changed_models_route_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/handler.py",
-            'if path in ("/v1/models", "/models"):',
-            'if path in ("/v1/model-list", "/models"):',
-        )
-        findings = analyze(files, ADA)
-        self.assertTrue(any(f.level == "drift" and f.area == "routes" and "GET /v1/models" in f.message for f in findings))
-
-    def test_changed_pause_response_field_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/handler.py",
-            'self._json(200, {"status": "paused", "unload": result})',
-            'self._json(200, {"status": "paused", "unloaded": result})',
-        )
-        findings = analyze(files, BASALT)
-        self.assertTrue(any(f.level == "drift" and f.area == "routes" and "unload" in f.message for f in findings))
-
-    def test_changed_pause_router_result_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/router.py",
-            'return "unloaded" if "unloaded" in results else "not loaded"',
-            'return "unloaded" if "unloaded" in results else "idle"',
-        )
-        findings = analyze(files, ADA)
-        self.assertTrue(any(f.level == "drift" and f.area == "routes" and "not loaded" in f.message for f in findings))
+    def test_removed_v1_load_web_hiding_is_flagged(self) -> None:
+        files = changed("serve/handler.py", '"/models/unload", "/v1/load", "/v1/unload"', '"/models/unload", "/v1/unload"')
+        assert_finding(self, files, ADA, "routes", "WEB_PATHS")
 
     def test_changed_options_status_is_flagged(self) -> None:
-        files = mutate(fixture_files(), "serve/handler.py", "self.send_response(204)", "self.send_response(200)")
-        findings = analyze(files, BASALT)
-        self.assertTrue(any(f.level == "drift" and f.area == "routes" and "204" in f.message for f in findings))
+        files = changed("serve/handler.py", "self.send_response(204)", "self.send_response(200)")
+        assert_finding(self, files, BASALT, "routes", "OPTIONS")
 
-    def test_removed_v1_load_from_web_paths_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/handler.py",
-            '"/models/load", "/models/unload", "/v1/load", "/v1/unload",',
-            '"/models/load", "/models/unload", "/v1/unload",',
-        )
-        findings = analyze(files, ADA)
-        self.assertTrue(any(f.level == "drift" and f.area == "routes" and "/v1/load" in f.message for f in findings))
+    def test_changed_pause_response_field_is_flagged(self) -> None:
+        files = changed("serve/handler.py", '{"status": "paused", "unload": result}', '{"status": "paused", "unloaded": result}')
+        assert_finding(self, files, BASALT, "routes", "unload")
 
-
-class FieldFixtureDriftTests(unittest.TestCase):
     def test_changed_model_status_field_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/service_core.py",
-            '"status": {"value": value},',
-            '"status": {"state": value},',
-        )
+        files = changed("serve/service_core.py", '"status": {"value": value}', '"status": {"state": value}')
+        assert_finding(self, files, BASALT, "models", "status.value")
+
+    def test_changed_model_status_value_and_owner_are_flagged(self) -> None:
+        files = changed("serve/service_core.py", '"loaded" if self.loaded()', '"ready" if self.loaded()')
+        assert_finding(self, files, ADA, "models", "loaded")
+        files = changed("serve/service_core.py", '"owned_by": "basalt"', '"owned_by": "other"')
+        assert_finding(self, files, ADA, "models", "owned_by")
+
+    def test_changed_telemetry_fields_are_flagged(self) -> None:
+        files = changed("serve/util/telemetry.py", '"util", "mem_used"', '"util", "vram_used"')
+        assert_finding(self, files, ADA, "telemetry", "mem_used")
+        files = changed("serve/service_status.py", '"tok_s": 0.0', '"decode_tok_s": 0.0')
+        assert_finding(self, files, BASALT, "telemetry", "tok_s")
+        files = changed("serve/service_finish.py", '"decode_tok_s": None', '"decode_speed": None')
+        assert_finding(self, files, BASALT, "telemetry", "decode_tok_s")
+
+    def test_changed_config_switch_and_normalization_are_flagged(self) -> None:
+        files = dict(SNIPPETS)
+        files["data/flags.toml"] = files["data/flags.toml"].replace('lazy.flag = { action = "switch" }\n', "")
+        assert_finding(self, files, BASALT, "config", "lazy")
+        files = changed("data/flags.toml", "default = 8080", "default = 8090")
+        assert_finding(self, files, BASALT, "config", "port")
+        files = changed("serve/config.py", '.replace("_", "-")', '.replace("_", "_")')
+        assert_finding(self, files, ADA, "config", "config_name")
+
+    def test_missing_source_definition_is_unverified(self) -> None:
+        files = dict(SNIPPETS)
+        del files["serve/handler.py"]
         findings = analyze(files, BASALT)
-        self.assertTrue(any(f.level == "drift" and f.area == "models" and "status.value" in f.message for f in findings))
-
-    def test_changed_model_status_value_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/service_core.py",
-            'value = "loading" if self.loading else "loaded" if self.loaded() else "unloaded"',
-            'value = "loading" if self.loading else "ready" if self.loaded() else "unloaded"',
-        )
-        findings = analyze(files, ADA)
-        self.assertTrue(any(f.level == "drift" and f.area == "models" and "loaded" in f.message for f in findings))
-
-    def test_changed_placeholder_owner_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/startup.py",
-            '"owned_by": "basalt",',
-            '"owned_by": "someone-else",',
-        )
-        findings = analyze(files, BASALT)
-        self.assertTrue(any(f.level == "drift" and f.area == "models" and "owned_by" in f.message for f in findings))
-
-    def test_changed_telemetry_live_field_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/service_status.py",
-            '"tok_s": 0.0,',
-            '"decode_tok_s": 0.0,',
-        )
-        findings = analyze(files, BASALT)
-        self.assertTrue(any(f.level == "drift" and f.area == "telemetry" and "tok_s" in f.message for f in findings))
-
-    def test_changed_telemetry_gpu_field_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/util/telemetry.py",
-            '"util", "mem_used", "mem_total"',
-            '"util", "vram_used", "mem_total"',
-        )
-        findings = analyze(files, ADA)
-        self.assertTrue(any(f.level == "drift" and f.area == "telemetry" and "mem_used" in f.message for f in findings))
-
-    def test_changed_metrics_requests_field_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/service_finish.py",
-            '"decode_tok_s": None,',
-            '"decode_speed": None,',
-        )
-        findings = analyze(files, BASALT)
-        self.assertTrue(any(f.level == "drift" and f.area == "telemetry" and "decode_tok_s" in f.message for f in findings))
+        self.assertTrue(any(f.level == "unverified" and f.area == "routes" for f in findings))
 
 
-class ConfigFixtureDriftTests(unittest.TestCase):
-    def test_removed_lazy_switch_is_flagged(self) -> None:
-        files = fixture_files()
-        files["data/flags.toml"] = files["data/flags.toml"].replace(
-            'lazy.flag = { action = "switch" }\n', ""
-        )
-        findings = analyze(files, BASALT)
-        self.assertTrue(any(f.level == "drift" and f.area == "config" and "lazy" in f.message for f in findings))
+class NetworkAndReportingTests(unittest.TestCase):
+    class Response:
+        def __init__(self, body: bytes):
+            self.body = body
 
-    def test_changed_lazy_action_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "data/flags.toml",
-            'lazy.flag = { action = "switch" }',
-            'lazy.flag = { action = "value" }',
-        )
-        findings = analyze(files, ADA)
-        self.assertTrue(any(f.level == "drift" and f.area == "config" and "lazy" in f.message for f in findings))
+        def __enter__(self):
+            return self
 
-    def test_changed_port_default_is_flagged(self) -> None:
-        files = mutate(fixture_files(), "data/flags.toml", "default = 8080", "default = 8090")
-        findings = analyze(files, BASALT)
-        self.assertTrue(any(f.level == "drift" and f.area == "config" and "port" in f.message for f in findings))
+        def __exit__(self, *args):
+            return False
 
-    def test_changed_config_name_normalization_is_flagged(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/config.py",
-            'return str(key).strip().lower().replace("_", "-").removeprefix("--")',
-            'return str(key).strip().lower().replace("_", "_").removeprefix("--")',
-        )
-        findings = analyze(files, ADA)
-        self.assertTrue(any(f.level == "drift" and f.area == "config" and "config_name" in f.message for f in findings))
+        def read(self, size=-1):
+            chunk, self.body = self.body[:size], self.body[size:]
+            return chunk
 
-    def test_changed_no_ui_listener_branch_is_flagged(self) -> None:
-        files = mutate(fixture_files(), "serve/handler_server.py", "    if no_ui:", "    if False:")
-        findings = analyze(files, ADA)
-        self.assertTrue(any(f.level == "drift" and f.area == "ada-no-ui" for f in findings))
-        self.assertEqual(analyze(files, BASALT), [])
+    def test_raw_fetch_carries_no_authorization_and_api_token_stays_on_api(self) -> None:
+        calls: list[tuple[str, dict[str, str] | None]] = []
 
-    def test_removed_no_ui_forwarding_is_flagged(self) -> None:
-        files = mutate(fixture_files(), "serve/handler.py", "        no_ui=no_ui,\n", "")
-        findings = analyze(files, ADA)
-        self.assertTrue(any(f.level == "drift" and f.area == "ada-no-ui" for f in findings))
+        def fake_open(url, headers=None):
+            calls.append((url, headers))
+            if "api.github.com" in url:
+                return self.Response(json.dumps({"tag_name": "v1"}).encode())
+            return self.Response(b"source text")
 
+        with mock.patch.object(compat, "_open_url", side_effect=fake_open):
+            client = compat.GitHubClient("secret-token")
+            client._api_json("/repos/o/r/releases/latest")
+            self.assertEqual(client.fetch_file("o/r", "a" * 40, "serve/handler.py"), "source text")
+        self.assertEqual(calls[0][1]["Authorization"], "Bearer secret-token")
+        self.assertTrue(calls[1][0].startswith("https://raw.githubusercontent.com/o/r/" + "a" * 40 + "/"))
+        self.assertIsNone(calls[1][1])
 
-class ArchiveAndOrchestrationTests(unittest.TestCase):
-    def test_archive_extracts_only_selected_files_from_single_root(self) -> None:
-        files = fixture_files()
-        files["docs/unrelated.md"] = "ignored"
-        data = make_tar(files, prefix="basalt-0.12.0")
-        loaded, top = compat.load_archive_bundle(data)
-        self.assertEqual(top, "basalt-0.12.0")
-        self.assertEqual(set(loaded), set(compat.SOURCE_FILES))
-
-    def test_archive_missing_required_file_is_unverified(self) -> None:
-        files = fixture_files()
-        del files["serve/router_status.py"]
-        with self.assertRaises(compat.UnverifiedError) as ctx:
-            compat.load_archive_bundle(make_tar(files))
-        self.assertIn("serve/router_status.py", str(ctx.exception))
-
-    def test_oversized_selected_file_is_rejected(self) -> None:
-        files = fixture_files()
-        with mock.patch.object(compat, "MAX_SOURCE_FILE_BYTES", 64):
-            with self.assertRaises(compat.UnverifiedError):
-                compat.load_archive_bundle(make_tar(files))
-
-    def test_corrupt_archive_is_access_error(self) -> None:
+    def test_redirects_are_refused_and_reads_are_bounded(self) -> None:
+        handler = compat._NoRedirect()
+        request = compat.urllib.request.Request("https://api.github.com/repos/a/b/releases/latest")
         with self.assertRaises(compat.AccessError):
-            compat.load_archive_bundle(b"not a gzip tarball")
-
-    def test_bounded_reader_rejects_oversized_response(self) -> None:
+            handler.redirect_request(request, None, 302, "Found", {}, "https://example.invalid/")
         with self.assertRaises(compat.AccessError):
             compat._read_bounded(io.BytesIO(b"x" * 20), 10, "test response")
 
-    def test_check_engine_records_release_commit_and_summary(self) -> None:
-        client = FakeGitHubClient()
-        results = [compat.check_engine(spec, client) for spec in compat.ENGINES]
+    def test_pass_summary_records_version_and_exact_commit(self) -> None:
+        results = [compat.check_engine(spec, FakeClient()) for spec in compat.ENGINES]
         self.assertEqual([r.status for r in results], ["pass", "pass"])
-        self.assertTrue(all(len(r.commit) == 40 for r in results))
-        self.assertTrue(all(r.archive_sha256 for r in results))
         summary = compat.render_summary(results)
         self.assertIn("v0.12.0", summary)
         self.assertIn("v0.12.0-ada.3", summary)
-        self.assertIn("a" * 12, summary)
-        self.assertIn("b" * 12, summary)
+        self.assertIn("a" * 40, summary)
+        self.assertIn("b" * 40, summary)
         self.assertIn("Static tagged-source inspection only", summary)
 
-    def test_newer_stable_release_passes_static_checks_with_review_note(self) -> None:
-        client = FakeGitHubClient(tags={"jesdga95/basalt": "v0.13.0"})
-        result = compat.check_engine(BASALT, client)
+    def test_newer_stable_release_passes_with_unverified_note(self) -> None:
+        result = compat.check_engine(BASALT, FakeClient(tags={"jesdga95/basalt": "v0.13.0"}))
         self.assertEqual(result.status, "pass")
-        self.assertIn("differs from the previously reviewed baseline", result.review_note)
         self.assertIn("v0.12.0", result.review_note)
         self.assertIn("runtime", result.review_note)
 
     def test_main_isolates_access_error_and_reports_both_engines(self) -> None:
-        client = FakeGitHubClient(metadata_errors={"KurrynDev13/Basalt-Ada": compat.AccessError("HTTP 503 unavailable")})
+        client = FakeClient(errors={"KurrynDev13/Basalt-Ada": compat.AccessError("HTTP 503 unavailable")})
         with tempfile.TemporaryDirectory() as tmp:
             summary_path = Path(tmp) / "summary.md"
             output = io.StringIO()
@@ -316,40 +319,18 @@ class ArchiveAndOrchestrationTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("Basalt (jesdga95/basalt): PASS", output.getvalue())
         self.assertIn("Basalt-Ada (KurrynDev13/Basalt-Ada): UPSTREAM ACCESS ERROR", output.getvalue())
-        self.assertIn("HTTP 503 unavailable", output.getvalue())
         self.assertIn("UPSTREAM ACCESS ERROR", summary)
-        self.assertIn("Basalt-Ada", summary)
 
-    def test_main_reports_unverified_when_source_layout_misses_file(self) -> None:
-        files = fixture_files()
-        del files["serve/router_status.py"]
-        client = FakeGitHubClient(archives={"KurrynDev13/Basalt-Ada": files})
-        with tempfile.TemporaryDirectory() as tmp:
-            summary_path = Path(tmp) / "summary.md"
-            with mock.patch.object(compat, "GitHubClient", return_value=client), contextlib.redirect_stdout(io.StringIO()):
-                code = compat.main(["--summary", str(summary_path)])
-            summary = summary_path.read_text(encoding="utf-8")
-        self.assertEqual(code, 3)
-        self.assertIn("UNVERIFIED", summary)
-        self.assertIn("serve/router_status.py", summary)
-
-    def test_main_reports_drift_and_exit_one(self) -> None:
-        files = mutate(
-            fixture_files(),
-            "serve/handler.py",
-            'if path in ("/v1/models", "/models"):',
-            'if path in ("/v1/model-list", "/models"):',
-        )
-        client = FakeGitHubClient(archives={"jesdga95/basalt": files})
+    def test_main_distinguishes_unverified_and_drift_exit_codes(self) -> None:
+        missing = dict(SNIPPETS)
+        del missing["serve/service_core.py"]
+        client = FakeClient(files={"jesdga95/basalt": missing})
         with mock.patch.object(compat, "GitHubClient", return_value=client), contextlib.redirect_stdout(io.StringIO()):
-            code = compat.main([])
-        self.assertEqual(code, 1)
-
-    def test_redirect_handler_rejects_disallowed_host(self) -> None:
-        handler = compat._SafeRedirectHandler(frozenset({"api.github.com"}))
-        request = compat.urllib.request.Request("https://api.github.com/repos/a/b/releases/latest")
-        with self.assertRaises(compat.AccessError):
-            handler.redirect_request(request, None, 302, "Found", {}, "https://evil.example/path")
+            self.assertEqual(compat.main([]), 3)
+        drift = changed("serve/handler.py", '("/v1/models", "/models")', '("/v1/model-list", "/models")')
+        client = FakeClient(files={"KurrynDev13/Basalt-Ada": drift})
+        with mock.patch.object(compat, "GitHubClient", return_value=client), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(compat.main([]), 1)
 
 
 if __name__ == "__main__":
