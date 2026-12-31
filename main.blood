@@ -132,7 +132,12 @@ priv fn run() needs { Shell, std.sys.Fs, std.sys.Env } {
         let event = Shell.next()
         if event == QUIT { return }
         if event == SHOW_MENU { Shell.panel() }
-        if event == OPEN_WEB { open(web_url(server_port(config_text_at(current_root())))) }
+        if event == OPEN_WEB { let _ = submit(2, CHECK_WEB, "") }
+        let web_port: u32 = 0
+        if Shell.take(2, mut web_port, mut empty) == CHECK_WEB {
+            if web_port == 0 { Shell.error(wide(API_ONLY_MESSAGE)) }
+            else { open(web_url(web_port.to_u16())) }
+        }
         let code: u32 = 0
         if Shell.take(0, mut code, mut output) == POLL {
             sample = 1

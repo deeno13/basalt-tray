@@ -36,6 +36,14 @@ test "the web UI uses the configured server port on loopback" {
     assert web_url(port) == "http://127.0.0.1:9123/"
 }
 
+test "only a true server no-ui switch configures API-only mode" {
+    assert no_ui(r#"{"server":{"no-ui":true}}"#)
+    assert no_ui(r#"{"server":{" --NO_UI ":true}}"#)
+    assert !no_ui(r#"{"no-ui":true,"server":{"no-ui":false},"engine":{"no-ui":true}}"#)
+    assert !no_ui(r#"{"server":{"no-ui":"true"}}"#)
+    assert !no_ui("{}")
+}
+
 test "an absent or unusable server port falls back to 8080" {
     assert web_url(server_port("")) == "http://127.0.0.1:8080/"
     assert server_port("{}") == 8080
@@ -252,6 +260,7 @@ test "a finished command quits, stays or explains its failure" {
     assert said(finished(mut state, STOP_EXIT, UNVERIFIED)).contains("Nothing was stopped")
     assert said(finished(mut state, STOP, NOT_STOPPED)).contains("active requests")
     assert said(finished(mut state, STOP, STILL_PAUSED)).contains("still be paused")
+    assert said(finished(mut state, STOP_EXIT, API_ONLY)).contains("--no-ui")
     assert said(finished(mut state, LOAD, UNREACHABLE)).contains("Could not reach")
     assert said(finished(mut state, LOAD, REFUSED)).contains("did not complete")
 }

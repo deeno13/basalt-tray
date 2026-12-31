@@ -10,8 +10,10 @@ import threading
 import time
 import unittest
 from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 CTL_PATH = Path(__file__).resolve().parents[1] / "basalt-ctl.py"
 SPEC = importlib.util.spec_from_file_location("basalt_ctl", CTL_PATH)
@@ -21,6 +23,8 @@ SPEC.loader.exec_module(ctl)
 
 
 class FakeServer:
+    no_ui = False
+
     def __init__(
         self,
         *,
@@ -76,6 +80,9 @@ class FakeServer:
         if path == "/wake":
             return (ctl.OK, "{}") if self._spent("wakes") else (ctl.REFUSED, "")
         return ctl.REFUSED, ""
+
+    def api_only(self, port, deadline, now_fn):
+        return False
 
     def launch(self, root: Path, engine: Path, config: Path) -> bool:
         self.log.append("launch")
@@ -184,6 +191,13 @@ class ConfigAndTelemetryTests(unittest.TestCase):
         cfg = ctl.parse_config_text(raw)
         self.assertEqual(ctl.server_port_from_config(cfg), 9123)
         self.assertEqual(ctl.model_aliases_from_config(cfg), ["http://not-a-comment"])
+
+    def test_no_ui_is_a_server_switch(self):
+        for key in ("no-ui", "no_ui", " --NO_UI "):
+            self.assertTrue(ctl.no_ui_from_config({"server": {key: True}}))
+        for value in (False, None, "true", 1):
+            self.assertFalse(ctl.no_ui_from_config({"server": {"no-ui": value}}))
+        self.assertFalse(ctl.no_ui_from_config({"no-ui": True, "engine": {"no-ui": True}}))
 
     def test_port_fallback(self):
         for text in ("", "{}", '{"server":{}}', '{"server":{"port":0}}', '{"server":{"port":65536}}', '{"server":{"port":"bad"}}'):
@@ -405,6 +419,109 @@ class ServerControlStateMachineTests(unittest.TestCase):
         unload_timeouts = [t for p, t in fake_stop.timeouts if p == "/v1/unload"]
         self.assertEqual(len(unload_timeouts), 2)
         self.assertLessEqual(unload_timeouts[1], 2.0)
+
+
+class ListenerCompatibilityTests(unittest.TestCase):
+    def setUp(self):
+        self.web = self.api = 204
+        self.aliases = ['A "small"', "B & C"]
+        self.loaded = ""
+        self.posts = []
+        self.options = []
+        self.starting = True
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, data=None):
+                self.send_response(status)
+                self.end_headers()
+                if data is not None:
+                    self.wfile.write(json.dumps(data).encode())
+
+            def do_OPTIONS(self):
+                fixture.options.append(self.path)
+                self.reply(fixture.api if self.path == "/v1/models" else fixture.web)
+
+            def do_GET(self):
+                if self.path == "/v1/models":
+                    self.reply(200, {"data": [row(a, "loaded" if a == fixture.loaded else "unloaded")
+                                              for a in fixture.aliases]})
+                elif self.path == "/metrics" and fixture.starting:
+                    fixture.starting = False
+                    self.reply(503, {"error": {"type": "server_error"}})
+                elif self.path == "/metrics":
+                    self.reply(200, {"hardware": {"gpus": []}, "live": {"tok_s": 5}})
+                else:
+                    self.reply(404)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fixture.posts.append((self.path, body))
+                if body.get("model") not in fixture.aliases:
+                    return self.reply(404, {"error": {"message": "model not found"}})
+                fixture.loaded = body["model"] if self.path == "/v1/load" else ""
+                self.reply(200, {})
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.port = server.server_port
+        thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.proc = FakeServer()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(ctl, "load_prefs", return_value={}))
+        self.opened = self.enterContext(patch.object(ctl, "open_target", return_value=ctl.OK))
+
+    def command(self, *args, no_ui=False):
+        (self.root / "basalt_config.json").write_text(json.dumps({"server": {"port": self.port, "no-ui": no_ui}}))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = ctl.main(["--root", str(self.root), *args])
+        return code, json.loads(out.getvalue() or "{}")
+
+    def test_cli_only_listener_blocks_controls_but_start_and_metrics_recover(self):
+        self.web = 404
+        self.loaded = self.aliases[0]
+        for args in [("open-web",), ("load", "B & C"), ("unload", self.loaded)]:
+            code, payload = self.command(*args)
+            self.assertEqual(code, ctl.API_ONLY)
+            self.assertIn("--no-ui", payload["message"])
+        self.assertEqual(ctl.stop_server(self.port, self.root, ctl.LoopbackClient(), self.proc), ctl.API_ONLY)
+        self.assertEqual(self.proc.log, ["claim"])
+        self.assertEqual(self.command("start")[0], ctl.OK)
+        _, first = self.command("status")
+        _, second = self.command("status")
+        self.assertEqual(first["loaded"], self.loaded)
+        self.assertFalse(first["figures"]["ok"])
+        self.assertEqual(second["figures"]["decode"], 5)
+        self.assertEqual(self.options, ["/v1/load", "/v1/models"] * 4)
+        self.assertEqual(self.posts, [])
+        self.opened.assert_not_called()
+
+    def test_config_fallback_and_live_override(self):
+        self.web = 501
+        self.assertEqual(self.command("open-web", no_ui=True)[0], ctl.API_ONLY)
+        self.assertEqual(self.command("load", "B & C", no_ui=True)[0], ctl.API_ONLY)
+        self.assertEqual(self.posts, [])
+        self.web = 204
+        self.assertEqual(self.command("open-web", no_ui=True)[0], ctl.OK)
+        self.opened.assert_called_once_with(f"http://127.0.0.1:{self.port}/")
+
+    def test_alias_round_trip_and_unrelated_404s(self):
+        a, b = self.aliases
+        for action, alias, expected in [("load", a, a), ("unload", a, ""), ("load", b, b)]:
+            self.assertEqual(self.command(action, alias)[0], ctl.OK)
+            self.assertEqual(self.command("status")[1]["loaded"], expected)
+        self.assertEqual(self.posts, [("/v1/load", {"model": a}), ("/v1/unload", {"model": a}),
+                                      ("/v1/load", {"model": b})])
+        self.assertEqual(self.command("load", "missing")[0], ctl.REFUSED)
+        self.web = self.api = 404
+        self.assertEqual(self.command("unload", b)[0], ctl.OK)
 
 
 def _start_raw_server(handler):

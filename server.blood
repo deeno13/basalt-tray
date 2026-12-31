@@ -2,6 +2,7 @@ namespace tray
 
 priv const DEFAULT_PORT: u16 = 8080
 priv const POLL: u32 = 1 // the other jobs are the panel's commands in contract.blood
+priv const CHECK_WEB: u32 = 7 // OPEN_WEB is an event and shares its number with LOAD
 
 // What a job reports besides 0 for success.
 priv const UNREACHABLE: u32 = 1
@@ -9,6 +10,8 @@ priv const REFUSED: u32 = 2
 priv const UNVERIFIED: u32 = 10
 priv const NOT_STOPPED: u32 = 11
 priv const STILL_PAUSED: u32 = 12
+priv const API_ONLY: u32 = 15
+priv const API_ONLY_MESSAGE: str = "This port is API-only. To use the Web UI, change models or stop safely, restart Basalt without --no-ui or --web-port."
 
 // Milliseconds to wait for a new server to answer, and for a paused one to resume.
 priv const START_WAIT: u64 = 90000
@@ -53,6 +56,27 @@ priv fn server_port(text: str) -> u16 {
         .Some(n) if n > 0 && n <= 65535 => n.to_u16(),
         _ => DEFAULT_PORT,
     }
+}
+
+priv fn no_ui(text: str) -> bool {
+    let config = std.json.Cursor.new(std.bytes.of_str(text))
+    let server = config.field("server") ?? return false
+    let step = server.next_field() ?? return false
+    while step is .Some(field) {
+        let key = std.text.ascii_lower_str((field.key_str() ?? "").trim())
+        let name = key.strip_prefix("--") ?? key
+        if (name == "no-ui" || name == "no_ui") && (field.value.as_bool() ?? false) { return true }
+        step = server.next_field() ?? return false
+    }
+    false
+}
+
+// A live listener can differ from the file. Basalt filters OPTIONS by surface,
+// before inspecting any model. A generic 404 or unsupported OPTIONS proves nothing.
+priv fn api_only(port: u16, configured: bool) -> bool needs { Server } {
+    let status = Server.options(port, "/v1/load")
+    if status == 204 { return false }
+    configured || (status == 404 && Server.options(port, "/v1/models") == 204)
 }
 
 @derive(std.Json)
@@ -235,11 +259,12 @@ priv fn ensure_ready(port: u16) needs { Server } fails { Invalid, Offline } {
     fail Offline {}
 }
 
-priv fn stop_server(port: u16) -> u32 needs { Server } {
+priv fn stop_server(port: u16, configured: bool) -> u32 needs { Server } {
     // Pin the verified port owner before pausing. A busy engine must stay alive.
     let h = Server.claim(port)
     if h == 0 { return UNVERIFIED }
     defer Server.release(h)
+    if api_only(port, configured) { return API_ONLY }
     // /pause also blocks admission when it reports "busy". Let a running
     // request refuse /v1/unload first, without changing admission at all.
     let current: Option<Models> = try models(port)
@@ -264,7 +289,7 @@ priv fn stop_server(port: u16) -> u32 needs { Server } {
     STILL_PAUSED
 }
 
-priv fn work(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server } fails { Invalid, Offline } {
+priv fn work(port: u16, configured: bool, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server } fails { Invalid, Offline } {
     if kind == POLL {
         let name = active(models(port)?)
         // The figures are best-effort: a server that answers /v1/models but not /metrics
@@ -284,9 +309,14 @@ priv fn work(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { 
         output[bytes.len()] = 0
         return 0
     }
+    // The browser worker returns the checked port, or zero to show the warning.
+    if kind == CHECK_WEB { return if api_only(port, configured) { 0 } else { port.to_u32() } }
+    // Don't launch for a disabled load. Otherwise check the listener after startup.
+    if kind == LOAD && configured && api_only(port, true) { return API_ONLY }
     if kind == START || kind == LOAD { ensure_ready(port)? }
-    if kind == STOP || kind == STOP_EXIT { return stop_server(port) }
+    if kind == STOP || kind == STOP_EXIT { return stop_server(port, configured) }
     if kind == LOAD || kind == UNLOAD {
+        if (kind == UNLOAD || !configured) && api_only(port, configured) { return API_ONLY }
         let path = if kind == LOAD { "/v1/load" } else { "/v1/unload" }
         let _ = Server.request(port, path, std.json.encode(Target { model: alias.clone() }))?
     }
@@ -294,6 +324,6 @@ priv fn work(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { 
 }
 
 /// Runs one job and folds its failures into the result code the panel explains.
-priv fn finish(port: u16, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server } {
-    work(port, kind, alias, mut output) catch { Offline {} => UNREACHABLE, Invalid {} => REFUSED }
+priv fn finish(port: u16, configured: bool, kind: u32, alias: str, mut output: [u8]) -> u32 needs { Server } {
+    work(port, configured, kind, alias, mut output) catch { Offline {} => UNREACHABLE, Invalid {} => REFUSED }
 }

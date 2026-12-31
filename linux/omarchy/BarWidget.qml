@@ -557,6 +557,19 @@ Panel {
   // Opens Web UI, config file, or logs folder via xdg-open
   Process {
     id: launcherRunner
+    stdout: StdioCollector {
+      onStreamFinished: {
+        if (!text) return
+        try {
+          var result = JSON.parse(text.slice(0, 8192))
+          if (result.code === 15) {
+            root._pollErrorActive = false
+            root.errorBanner = Model.sanitizePlainText(result.message)
+            if (!root.opened) root.toggle()
+          }
+        } catch (e) {}
+      }
+    }
   }
 
   Timer {

@@ -54,6 +54,7 @@ NOT_STOPPED = 11
 STILL_PAUSED = 12
 OVERSIZE = 13
 TIMED_OUT = 14
+API_ONLY = 15
 
 
 def strip_json_comments(text: str) -> str:
@@ -244,6 +245,14 @@ def server_port_from_config(cfg: dict[str, Any]) -> int:
     return DEFAULT_PORT
 
 
+def no_ui_from_config(cfg: dict[str, Any]) -> bool:
+    server = cfg.get("server")
+    return isinstance(server, dict) and any(
+        key.strip().lower().replace("_", "-").removeprefix("--") == "no-ui" and value is True
+        for key, value in server.items()
+    )
+
+
 def model_aliases_from_config(cfg: dict[str, Any]) -> list[str]:
     models = cfg.get("models")
     if not isinstance(models, list):
@@ -355,6 +364,20 @@ class _DeadlineHTTPConnection(http.client.HTTPConnection):
 class LoopbackClient:
     """Direct 127.0.0.1 HTTP client (no proxy, no redirects, streaming size & deadline bounds)."""
 
+    def __init__(self, no_ui: bool = False) -> None:
+        self.no_ui = no_ui
+
+    def api_only(self, port: int, deadline: float, now_fn=time.monotonic) -> bool:
+        # OPTIONS is filtered by listener before any model lookup. A server
+        # rejecting all preflights tells us nothing about its Web UI.
+        status, _ = self.request(port, "/v1/load", options=True, deadline=deadline, now_fn=now_fn)
+        if status == 204:
+            return False
+        if self.no_ui or status != 404:
+            return self.no_ui
+        status, _ = self.request(port, "/v1/models", options=True, deadline=deadline, now_fn=now_fn)
+        return status == 204
+
     def request(
         self,
         port: int,
@@ -362,6 +385,7 @@ class LoopbackClient:
         body: str = "",
         timeout: float | None = None,
         *,
+        options: bool = False,
         deadline: float | None = None,
         max_bytes: int = MAX_RESPONSE_BYTES,
         chunk_size: int = READ_CHUNK_BYTES,
@@ -400,8 +424,10 @@ class LoopbackClient:
                 payload = body.encode("utf-8")
                 conn.request("POST", path, body=payload, headers=headers)
             else:
-                conn.request("GET", path, headers=headers)
+                conn.request("OPTIONS" if options else "GET", path, headers=headers)
             resp = conn.getresponse()
+            if options:
+                return resp.status, ""
             if resp.status != 200:
                 return REFUSED, ""
 
@@ -886,6 +912,9 @@ def load_model(
     deadline_s: float = LOAD_DEADLINE_S,
 ) -> int:
     deadline = now_fn() + deadline_s
+    # Avoid launching for a disabled load, but let a live Web UI override the file.
+    if client.no_ui and client.api_only(port, deadline, now_fn):
+        return API_ONLY
     start_deadline = min(deadline, now_fn() + START_DEADLINE_S)
     code = ensure_ready(
         port,
@@ -898,6 +927,8 @@ def load_model(
     )
     if code != OK:
         return code
+    if not client.no_ui and client.api_only(port, deadline, now_fn):
+        return API_ONLY
     rem = deadline - now_fn()
     if rem <= 0:
         return TIMED_OUT
@@ -921,6 +952,8 @@ def unload_model(
     deadline_s: float = UNLOAD_DEADLINE_S,
 ) -> int:
     deadline = now_fn() + deadline_s
+    if client.api_only(port, deadline, now_fn):
+        return API_ONLY
     code, _ = _request_bounded(
         client,
         port,
@@ -946,6 +979,8 @@ def stop_server(
     pid = proc.claim(port, engine_path_for(root), config_path_for(root))
     if pid is None:
         return UNVERIFIED
+    if client.api_only(port, deadline, now_fn):
+        return API_ONLY
 
     code, body = _request_bounded(client, port, "/v1/models", "", GET_TIMEOUT_S, deadline, now_fn)
     if code in (TIMED_OUT, OVERSIZE):
@@ -1136,6 +1171,7 @@ def format_waybar(status: dict[str, Any], port: int, show_rate: bool = False) ->
 def error_message(code: int) -> str:
     return {
         OK: "",
+        API_ONLY: "This port is API-only. To use the Web UI, change models or stop safely, restart Basalt without --no-ui or --web-port.",
         UNVERIFIED: "Could not verify this Basalt installation owns the configured port. Nothing was stopped.",
         NOT_STOPPED: "Could not stop safely. Check for active requests and try again.",
         STILL_PAUSED: "Basalt may still be paused. Resume it in the Web UI after active requests finish.",
@@ -1256,7 +1292,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = read_config(root)
     port = server_port_from_config(cfg)
     logs = cache_dir()
-    client = LoopbackClient()
+    client = LoopbackClient(no_ui_from_config(cfg))
     proc = LinuxProcessControl()
 
     if args.cmd == "config-info":
@@ -1329,6 +1365,9 @@ def main(argv: list[str] | None = None) -> int:
         return code
 
     if args.cmd == "open-web":
+        if client.api_only(port, time.monotonic() + POLL_DEADLINE_S):
+            print(json.dumps({"code": API_ONLY, "message": error_message(API_ONLY)}))
+            return API_ONLY
         return open_target(f"http://127.0.0.1:{port}/")
 
     if args.cmd == "open-config":
