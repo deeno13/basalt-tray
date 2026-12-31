@@ -33,6 +33,7 @@ WAKE_WAIT_S = 30.0
 STOP_WAIT_S = 5.0
 STOP_STEP_TIMEOUT_S = 15.0
 STOP_DEADLINE_S = 45.0
+WAKE_RESERVE_S = 5.0
 LOAD_DEADLINE_S = 180.0
 UNLOAD_DEADLINE_S = 30.0
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -218,7 +219,7 @@ def parse_config_text(text: str) -> dict[str, Any]:
     if not text.strip():
         return {}
     try:
-        data = json.loads(strip_json_comments(text))
+        data = json.loads(strip_json_comments(text.removeprefix("\ufeff")))
         return data if isinstance(data, dict) else {}
     except (ValueError, TypeError):
         return {}
@@ -245,12 +246,22 @@ def server_port_from_config(cfg: dict[str, Any]) -> int:
     return DEFAULT_PORT
 
 
-def no_ui_from_config(cfg: dict[str, Any]) -> bool:
+def api_only_from_config(cfg: dict[str, Any]) -> bool:
     server = cfg.get("server")
-    return isinstance(server, dict) and any(
-        key.strip().lower().replace("_", "-").removeprefix("--") == "no-ui" and value is True
-        for key, value in server.items()
-    )
+    if not isinstance(server, dict):
+        return False
+    for key, value in server.items():
+        name = key.strip().lower().replace("_", "-").removeprefix("--")
+        if name == "no-ui" and value is True:
+            return True
+        if name == "web-port":
+            try:
+                port = int(str(value))
+            except ValueError:
+                continue
+            if 0 <= port <= 65535 and port != server_port_from_config(cfg):
+                return True
+    return False
 
 
 def model_aliases_from_config(cfg: dict[str, Any]) -> list[str]:
@@ -364,8 +375,8 @@ class _DeadlineHTTPConnection(http.client.HTTPConnection):
 class LoopbackClient:
     """Direct 127.0.0.1 HTTP client (no proxy, no redirects, streaming size & deadline bounds)."""
 
-    def __init__(self, no_ui: bool = False) -> None:
-        self.no_ui = no_ui
+    def __init__(self, configured_api_only: bool = False) -> None:
+        self.configured_api_only = configured_api_only
 
     def api_only(self, port: int, deadline: float, now_fn=time.monotonic) -> bool:
         # OPTIONS is filtered by listener before any model lookup. A server
@@ -373,8 +384,8 @@ class LoopbackClient:
         status, _ = self.request(port, "/v1/load", options=True, deadline=deadline, now_fn=now_fn)
         if status == 204:
             return False
-        if self.no_ui or status != 404:
-            return self.no_ui
+        if self.configured_api_only or status != 404:
+            return self.configured_api_only
         status, _ = self.request(port, "/v1/models", options=True, deadline=deadline, now_fn=now_fn)
         return status == 204
 
@@ -836,8 +847,8 @@ class LinuxProcessControl:
         except OSError:
             return False
 
-    def kill(self, pid: int, port: int, wait_s: float = STOP_WAIT_S) -> bool:
-        if self.port_owner(port) != pid:
+    def kill(self, pid: int, port: int, deadline: float) -> bool:
+        if self.port_owner(port) != pid or time.monotonic() >= deadline:
             return False
         try:
             os.kill(pid, signal.SIGTERM)
@@ -845,14 +856,10 @@ class LinuxProcessControl:
             return self.port_owner(port) != pid
         except OSError:
             return False
-        deadline = time.monotonic() + max(0.0, wait_s)
-        while time.monotonic() < deadline:
+        while (remaining := deadline - time.monotonic()) > 0:
             if not (self.proc_root / str(pid)).exists():
                 return True
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                break
-            time.sleep(min(0.1, rem))
+            time.sleep(min(0.1, remaining))
         return not (self.proc_root / str(pid)).exists()
 
 
@@ -913,7 +920,7 @@ def load_model(
 ) -> int:
     deadline = now_fn() + deadline_s
     # Avoid launching for a disabled load, but let a live Web UI override the file.
-    if client.no_ui and client.api_only(port, deadline, now_fn):
+    if client.configured_api_only and client.api_only(port, deadline, now_fn):
         return API_ONLY
     start_deadline = min(deadline, now_fn() + START_DEADLINE_S)
     code = ensure_ready(
@@ -927,7 +934,7 @@ def load_model(
     )
     if code != OK:
         return code
-    if not client.no_ui and client.api_only(port, deadline, now_fn):
+    if not client.configured_api_only and client.api_only(port, deadline, now_fn):
         return API_ONLY
     rem = deadline - now_fn()
     if rem <= 0:
@@ -944,6 +951,14 @@ def load_model(
     return code
 
 
+def unload_unsupported(body: str) -> bool:
+    try:
+        reply = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(reply, dict) and reply.get("status") == "unsupported"
+
+
 def unload_model(
     port: int,
     alias: str,
@@ -954,7 +969,7 @@ def unload_model(
     deadline = now_fn() + deadline_s
     if client.api_only(port, deadline, now_fn):
         return API_ONLY
-    code, _ = _request_bounded(
+    code, body = _request_bounded(
         client,
         port,
         "/v1/unload",
@@ -963,7 +978,7 @@ def unload_model(
         deadline,
         now_fn,
     )
-    return code
+    return REFUSED if code == OK and unload_unsupported(body) else code
 
 
 def stop_server(
@@ -1008,37 +1023,34 @@ def stop_server(
             )
             if ucode == TIMED_OUT:
                 return TIMED_OUT
-            if ucode != OK or not ubody:
+            if ucode != OK or not ubody or unload_unsupported(ubody):
                 return NOT_STOPPED
 
+    # Even a lost /pause response can mean admission is closed. Keep time
+    # for /wake inside the original deadline, including after a failed kill.
+    stop_deadline = deadline - WAKE_RESERVE_S
+    if now_fn() >= stop_deadline:
+        return TIMED_OUT
     pcode, pbody = _request_bounded(
         client,
         port,
         "/pause",
         '{"unload":true}',
         STOP_STEP_TIMEOUT_S,
-        deadline,
+        stop_deadline,
         now_fn,
     )
-    if pcode == TIMED_OUT and now_fn() >= deadline:
-        return TIMED_OUT
     unload_state = "unknown"
     if pcode == OK and pbody:
         try:
             parsed = json.loads(pbody)
             if isinstance(parsed, dict) and isinstance(parsed.get("unload"), str):
                 unload_state = parsed["unload"]
-        except ValueError:
+        except (ValueError, RecursionError):
             pass
 
-    if unload_state in ("unloaded", "not loaded"):
-        rem_kill = max(0.0, deadline - now_fn())
-        killed = (
-            proc.kill(pid, port, wait_s=min(STOP_WAIT_S, rem_kill))
-            if isinstance(proc, LinuxProcessControl)
-            else proc.kill(pid, port)
-        )
-        if killed:
+    if unload_state in ("unloaded", "not loaded") and now_fn() < stop_deadline:
+        if proc.kill(pid, port, min(stop_deadline, now_fn() + STOP_WAIT_S)):
             return OK
 
     wake_deadline = min(deadline, now_fn() + WAKE_WAIT_S)
@@ -1292,7 +1304,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = read_config(root)
     port = server_port_from_config(cfg)
     logs = cache_dir()
-    client = LoopbackClient(no_ui_from_config(cfg))
+    client = LoopbackClient(api_only_from_config(cfg))
     proc = LinuxProcessControl()
 
     if args.cmd == "config-info":

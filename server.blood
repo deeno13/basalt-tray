@@ -45,7 +45,34 @@ priv fn resolve_root(env_root: Option<str>, saved_root: str, exe_dir: str) -> st
 }
 
 priv fn config_text_at(root: str) -> str needs { std.sys.Fs } {
-    std.sys.Fs.read_text(config_path(root)) ?? ""
+    config_json(std.sys.Fs.read_text(config_path(root)) ?? "")
+}
+
+// Basalt reads UTF-8 with an optional BOM and permits // outside strings.
+priv fn config_json(text: str) -> str {
+    let src = std.bytes.of_str(text)
+    let start: u64 = 0
+    if src.len() >= 3 && src[0] == 0xef && src[1] == 0xbb && src[2] == 0xbf { start = 3 }
+    if !text.contains("//") { return std.text.from_utf8_slice(src[start..src.len()]) ?? "" }
+    let out = std.bytes.Bytes.new()
+    let quoted = false
+    let i = start
+    while i < src.len() {
+        if quoted && src[i] == '\\' {
+            i += 2
+            continue
+        }
+        if src[i] == '"' { quoted = !quoted }
+        if !quoted && src[i] == '/' && i + 1 < src.len() && src[i + 1] == '/' {
+            out.push_bytes(src[start..i])
+            while i < src.len() && src[i] != '\n' && src[i] != '\r' { i += 1 }
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    out.push_bytes(src[start..src.len()])
+    out.to_str() ?? ""
 }
 
 priv fn server_port(text: str) -> u16 {
@@ -58,7 +85,7 @@ priv fn server_port(text: str) -> u16 {
     }
 }
 
-priv fn no_ui(text: str) -> bool {
+priv fn configured_api_only(text: str) -> bool {
     let config = std.json.Cursor.new(std.bytes.of_str(text))
     let server = config.field("server") ?? return false
     let step = server.next_field() ?? return false
@@ -66,6 +93,10 @@ priv fn no_ui(text: str) -> bool {
         let key = std.text.ascii_lower_str((field.key_str() ?? "").trim())
         let name = key.strip_prefix("--") ?? key
         if (name == "no-ui" || name == "no_ui") && (field.value.as_bool() ?? false) { return true }
+        if name == "web-port" || name == "web_port" {
+            let port = field.value.as_u64() ?? (std.num.parse_u64((field.value.as_str() ?? "").trim()) ?? 65536)
+            if port <= 65535 && port != server_port(text).to_u64() { return true }
+        }
         step = server.next_field() ?? return false
     }
     false
@@ -259,6 +290,11 @@ priv fn ensure_ready(port: u16) needs { Server } fails { Invalid, Offline } {
     fail Offline {}
 }
 
+priv fn unload_unsupported(body: str) -> bool {
+    let reply = std.json.Cursor.new(std.bytes.of_str(body))
+    (reply.str_or("status", "") ?? "") == "unsupported"
+}
+
 priv fn stop_server(port: u16, configured: bool) -> u32 needs { Server } {
     // Pin the verified port owner before pausing. A busy engine must stay alive.
     let h = Server.claim(port)
@@ -273,7 +309,8 @@ priv fn stop_server(port: u16, configured: bool) -> u32 needs { Server } {
         if row.status.value == "loading" { return NOT_STOPPED }
         if row.status.value == "loaded" {
             let body = std.json.encode(Target { model: row.id.clone() })
-            if (Server.request(port, "/v1/unload", body) ?? "").is_empty() { return NOT_STOPPED }
+            let result = Server.request(port, "/v1/unload", body) ?? ""
+            if result.is_empty() || unload_unsupported(result) { return NOT_STOPPED }
         }
     }
     let answer = Server.request(port, "/pause", r#"{"unload":true}"#) ?? ""
@@ -318,7 +355,8 @@ priv fn work(port: u16, configured: bool, kind: u32, alias: str, mut output: [u8
     if kind == LOAD || kind == UNLOAD {
         if (kind == UNLOAD || !configured) && api_only(port, configured) { return API_ONLY }
         let path = if kind == LOAD { "/v1/load" } else { "/v1/unload" }
-        let _ = Server.request(port, path, std.json.encode(Target { model: alias.clone() }))?
+        let result = Server.request(port, path, std.json.encode(Target { model: alias.clone() }))?
+        if kind == UNLOAD && unload_unsupported(result) { return REFUSED }
     }
     0
 }

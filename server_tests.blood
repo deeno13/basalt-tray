@@ -10,7 +10,7 @@ priv struct Fake {
     rows: Vec<Model> = [],
     web_options: u32 = 204,
     api_options: u32 = 204,
-    unloads: bool = true,
+    unload: Option<str> = .Some("{}"),
     pause: Option<str> = .Some(r#"{"unload":"not loaded"}"#), // the /pause reply, or .None for a refusal
     wakes: Option<u64> = .Some(0), // failed /wake requests before one works, or .None for never
     metrics: Option<str> = .None,
@@ -37,7 +37,7 @@ priv fn answer(mut fake: Fake, path: str) -> Option<str> {
         "/v1/models" => .Some(std.json.encode(Models { data: fake.rows.clone() })),
         "/metrics" => if spent(mut fake.metrics_starting) { fake.metrics.clone() } else { .None },
         "/v1/load" => .Some("{}"),
-        "/v1/unload" => if fake.unloads { .Some("{}") } else { .None },
+        "/v1/unload" => fake.unload.clone(),
         "/pause" => fake.pause.clone(),
         "/wake" => if spent(mut fake.wakes) { .Some("{}") } else { .None },
         _ => .None,
@@ -155,11 +155,24 @@ test "loading a model starts the server first and names the alias" {
 
 test "unloading reports a refusal and an unreachable server differently" {
     provide { Server.Fake } {
-        FakeControl.set(Fake { unloads: false })
+        FakeControl.set(Fake { unload: .None })
         assert job(UNLOAD, "A") == REFUSED
         FakeControl.set(Fake { up: false })
         assert job(UNLOAD, "A") == UNREACHABLE
         assert FakeControl.log() == r#"OPTIONS /v1/load, /v1/unload {"model":"A"}"#
+    }
+}
+
+test "an unsupported unload is a refusal even on HTTP 200 and stops before pause" {
+    provide { Server.Fake } {
+        FakeControl.set(Fake { rows: [row("A", "loaded")], unload: .Some(r#"{"status":"unsupported","loaded":true}"#) })
+        assert job(UNLOAD, "A") == REFUSED
+        assert job(STOP, "") == NOT_STOPPED
+        assert FakeControl.log().ends_with(r#"/v1/unload {"model":"A"}, release 7"#)
+        for reply in [r#"{"status":"unloaded"}"#, r#"{"status":"not loaded"}"#, "{}"] {
+            FakeControl.set(Fake { unload: .Some(reply.clone()) })
+            assert job(UNLOAD, "A") == 0
+        }
     }
 }
 
@@ -181,21 +194,24 @@ test "API-only ports reject Web UI and controls without POST, launch or kill" {
     }
 }
 
-test "no-ui config blocks implicit launch but allows explicit start and a live Web UI override" {
+test "API-only config blocks implicit launch but allows explicit start and a live Web UI override" {
     provide { Server.Fake } {
         let none: Vec<u8> = []
-        FakeControl.set(Fake { up: false, rows: [row("A", "unloaded")] })
-        assert finish(9123, true, LOAD, "A", mut none) == API_ONLY
-        assert finish(9123, true, CHECK_WEB, "", mut none) == 0
-        assert FakeControl.log() == "OPTIONS /v1/load, OPTIONS /v1/load"
-        assert finish(9123, true, START, "", mut none) == 0
-        assert finish(9123, true, CHECK_WEB, "", mut none) == 9123
+        for config in [r#"{"server":{"no-ui":true}}"#, r#"{"server":{"web_port":9124}}"#] {
+            let configured = configured_api_only(config)
+            FakeControl.set(Fake { up: false, rows: [row("A", "unloaded")] })
+            assert finish(9123, configured, LOAD, "A", mut none) == API_ONLY
+            assert finish(9123, configured, CHECK_WEB, "", mut none) == 0
+            assert FakeControl.log() == "OPTIONS /v1/load, OPTIONS /v1/load"
+            assert finish(9123, configured, START, "", mut none) == 0
+            assert finish(9123, configured, CHECK_WEB, "", mut none) == 9123
+        }
     }
 }
 
 test "an ambiguous 404 does not block model requests or reclassify a refused alias" {
     provide { Server.Fake } {
-        FakeControl.set(Fake { web_options: 404, api_options: 404, unloads: false })
+        FakeControl.set(Fake { web_options: 404, api_options: 404, unload: .None })
         assert job(UNLOAD, "missing") == REFUSED
         assert FakeControl.log().ends_with(r#"/v1/unload {"model":"missing"}"#)
     }
@@ -237,7 +253,7 @@ test "stopping leaves a loading server alone" {
 
 test "a busy model refuses to unload before admission is paused" {
     provide { Server.Fake } {
-        FakeControl.set(Fake { rows: [row("A", "loaded")], unloads: false })
+        FakeControl.set(Fake { rows: [row("A", "loaded")], unload: .None })
         assert job(STOP, "") == NOT_STOPPED
         assert FakeControl.log() == r#"claim, OPTIONS /v1/load, /v1/models, /v1/unload {"model":"A"}, release 7"#
     }

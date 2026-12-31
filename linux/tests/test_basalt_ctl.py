@@ -23,7 +23,7 @@ SPEC.loader.exec_module(ctl)
 
 
 class FakeServer:
-    no_ui = False
+    configured_api_only = False
 
     def __init__(
         self,
@@ -34,7 +34,7 @@ class FakeServer:
         owned: bool = True,
         dies: bool = True,
         rows: list[dict] | None = None,
-        unloads: bool = True,
+        unload: str = "{}",
         pause: str | None = '{"unload":"not loaded"}',
         wakes: int | None = 0,
         metrics: str | None = None,
@@ -45,7 +45,7 @@ class FakeServer:
         self.owned = owned
         self.dies = dies
         self.rows = rows if rows is not None else []
-        self.unloads = unloads
+        self.unload = unload
         self.pause = pause
         self.wakes = wakes
         self.metrics = metrics
@@ -74,7 +74,7 @@ class FakeServer:
         if path == "/v1/load":
             return ctl.OK, "{}"
         if path == "/v1/unload":
-            return (ctl.OK, "{}") if self.unloads else (ctl.REFUSED, "")
+            return ctl.OK, self.unload
         if path == "/pause":
             return (ctl.OK, self.pause) if self.pause is not None else (ctl.REFUSED, "")
         if path == "/wake":
@@ -92,7 +92,7 @@ class FakeServer:
         self.log.append("claim")
         return 4242 if self.owned else None
 
-    def kill(self, pid: int, port: int) -> bool:
+    def kill(self, pid: int, port: int, deadline: float) -> bool:
         self.log.append(f"kill {pid}")
         return self.dies
 
@@ -194,10 +194,20 @@ class ConfigAndTelemetryTests(unittest.TestCase):
 
     def test_no_ui_is_a_server_switch(self):
         for key in ("no-ui", "no_ui", " --NO_UI "):
-            self.assertTrue(ctl.no_ui_from_config({"server": {key: True}}))
+            self.assertTrue(ctl.api_only_from_config({"server": {key: True}}))
         for value in (False, None, "true", 1):
-            self.assertFalse(ctl.no_ui_from_config({"server": {"no-ui": value}}))
-        self.assertFalse(ctl.no_ui_from_config({"no-ui": True, "engine": {"no-ui": True}}))
+            self.assertFalse(ctl.api_only_from_config({"server": {"no-ui": value}}))
+        self.assertFalse(ctl.api_only_from_config({"no-ui": True, "engine": {"no-ui": True}}))
+
+    def test_split_port_with_bom_and_comments(self):
+        cfg = ctl.parse_config_text('\ufeff{ // header\n"server":{"port":9123," --WEB_PORT ":"9124"},'
+                                    '"models":[{"alias":"https://example.org"}]}')
+        self.assertEqual(ctl.server_port_from_config(cfg), 9123)
+        self.assertEqual(ctl.model_aliases_from_config(cfg), ["https://example.org"])
+        self.assertTrue(ctl.api_only_from_config(cfg))
+        self.assertTrue(ctl.api_only_from_config({"server": {"web-port": 0}}))
+        for invalid in (True, False, 65536, -1, "oops", 8080):
+            self.assertFalse(ctl.api_only_from_config({"server": {"web-port": invalid}}))
 
     def test_port_fallback(self):
         for text in ("", "{}", '{"server":{}}', '{"server":{"port":0}}', '{"server":{"port":65536}}', '{"server":{"port":"bad"}}'):
@@ -329,6 +339,44 @@ class ServerControlStateMachineTests(unittest.TestCase):
         code = ctl.stop_server(8080, Path("/opt/basalt"), fake, fake, sleep_fn=fake.sleep, now_fn=fake.now)
         self.assertEqual(code, ctl.NOT_STOPPED)
         self.assertEqual(fake.log, ["claim", "/v1/models"])
+
+    def test_unsupported_unload_prevents_pause_and_kill(self):
+        fake = FakeServer(rows=[row("A", "loaded")], unload='{"status":"unsupported","loaded":true}')
+        self.assertEqual(ctl.unload_model(8080, "A", fake), ctl.REFUSED)
+        self.assertEqual(ctl.stop_server(8080, Path("/opt/basalt"), fake, fake), ctl.NOT_STOPPED)
+        self.assertEqual(fake.log, ['/v1/unload {"model": "A"}', "claim", "/v1/models", '/v1/unload {"model": "A"}'])
+        for reply in ('{"status":"unloaded"}', '{"status":"not loaded"}', '{}'):
+            self.assertEqual(ctl.unload_model(8080, "A", FakeServer(unload=reply)), ctl.OK)
+
+    def test_slow_stop_reserves_wake_after_late_pause_or_failed_kill(self):
+        class SlowStop(FakeServer):
+            def api_only(self, port, deadline, now_fn):
+                self.sleep(2)
+                return False
+
+            def request(self, port, path, body="", timeout=None):
+                result = super().request(port, path, body, timeout)
+                if path == "/v1/unload":
+                    self.sleep(14)
+                if path == "/pause":
+                    self.sleep(min(timeout, self.pause_delay))
+                    if self.pause_delay > timeout:
+                        return ctl.TIMED_OUT, ""
+                return result
+
+            def kill(self, pid, port, deadline):
+                self.clock = deadline
+                return super().kill(pid, port, deadline)
+
+        for delay, wakes, expected in [(15, 0, ctl.NOT_STOPPED), (15, None, ctl.STILL_PAUSED), (9, 0, ctl.NOT_STOPPED)]:
+            with self.subTest(delay=delay, wakes=wakes):
+                fake = SlowStop(rows=[row("A", "loaded"), row("B", "loaded")], wakes=wakes, dies=False)
+                fake.pause_delay = delay
+                code = ctl.stop_server(8080, Path("/opt/basalt"), fake, fake, fake.sleep, fake.now)
+                self.assertEqual(code, expected)
+                self.assertEqual("kill 4242" in fake.log, delay == 9)
+                self.assertEqual(fake.log[-1], "/wake {}")
+                self.assertEqual(fake.clock, 45 if wakes is None else 40)
 
     def test_stop_busy_pause_wakes_without_killing(self):
         fake = FakeServer(rows=[row("A", "unloaded")], pause='{"unload":"busy"}', wakes=2)
@@ -477,8 +525,9 @@ class ListenerCompatibilityTests(unittest.TestCase):
         self.enterContext(patch.object(ctl, "load_prefs", return_value={}))
         self.opened = self.enterContext(patch.object(ctl, "open_target", return_value=ctl.OK))
 
-    def command(self, *args, no_ui=False):
-        (self.root / "basalt_config.json").write_text(json.dumps({"server": {"port": self.port, "no-ui": no_ui}}))
+    def command(self, *args, no_ui=False, **settings):
+        server = {"port": self.port, "no-ui": no_ui, **settings}
+        (self.root / "basalt_config.json").write_text(json.dumps({"server": server}))
         out = io.StringIO()
         with redirect_stdout(out):
             code = ctl.main(["--root", str(self.root), *args])
@@ -511,6 +560,17 @@ class ListenerCompatibilityTests(unittest.TestCase):
         self.web = 204
         self.assertEqual(self.command("open-web", no_ui=True)[0], ctl.OK)
         self.opened.assert_called_once_with(f"http://127.0.0.1:{self.port}/")
+
+    def test_offline_split_port_blocks_implicit_launch_but_allows_start_and_live_override(self):
+        with patch.object(ctl.LoopbackClient, "request", return_value=(ctl.UNREACHABLE, "")), \
+             patch.object(ctl.LinuxProcessControl, "launch", return_value=False) as launch:
+            for args in [("open-web",), ("load", "B & C"), ("unload", "B & C")]:
+                self.assertEqual(self.command(*args, web_port=9001)[0], ctl.API_ONLY)
+            self.opened.assert_not_called()
+            launch.assert_not_called()
+            self.assertEqual(self.command("start", web_port=9001)[0], ctl.REFUSED)
+            launch.assert_called_once()
+        self.assertEqual(self.command("load", "B & C", web_port=9001)[0], ctl.OK)
 
     def test_alias_round_trip_and_unrelated_404s(self):
         a, b = self.aliases

@@ -87,6 +87,8 @@ Panel {
   property string pendingCommand: ""  // "" | start | stop | load | unload
   property string pendingTarget: ""
   property string errorBanner: ""
+  property bool _webErrorActive: false
+  onErrorBannerChanged: _webErrorActive = false
 
   // Rolling 40-sample history for Advanced charts
   property var decodeHistory: []
@@ -557,18 +559,19 @@ Panel {
   // Opens Web UI, config file, or logs folder via xdg-open
   Process {
     id: launcherRunner
+    property string _output: ""
     stdout: StdioCollector {
-      onStreamFinished: {
-        if (!text) return
-        try {
-          var result = JSON.parse(text.slice(0, 8192))
-          if (result.code === 15) {
-            root._pollErrorActive = false
-            root.errorBanner = Model.sanitizePlainText(result.message)
-            if (!root.opened) root.toggle()
-          }
-        } catch (e) {}
-      }
+      onStreamFinished: launcherRunner._output = String(text || "").slice(0, 8192)
+    }
+    onExited: function(exitCode) {
+      var cmd = launcherRunner.command[launcherRunner.command.length - 1]
+      var warning = Model.webUiWarning(cmd, exitCode, launcherRunner._output, root._webErrorActive)
+      launcherRunner._output = ""
+      if (warning === null) return
+      root._pollErrorActive = false
+      root.errorBanner = warning
+      root._webErrorActive = warning !== ""
+      if (warning && !root.opened) root.toggle()
     }
   }
 
