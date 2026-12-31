@@ -159,6 +159,8 @@ Full control requires the local API and Web UI on the same port without authenti
 
 On Windows, we also ran the installed Ada server with `--lazy` on isolated loopback ports. The Python helper and separate WinHTTP probes confirmed routing and metrics recovery. The stock `--mock-engine` returned HTTP 200 with `"status":"unsupported"` on unload. A stateful test backend exercised load → unload → load with named aliases. These checks did not exercise the desktop UI or load GPU weights.
 
+The [upstream compatibility check](docs/upstream-compatibility.md) inspects the latest stable releases for API and config changes daily at 04:23 UTC or on demand. It reads source pinned to each release commit without running upstream code or loading models.
+
 ### API-only mode
 
 Basalt-Ada's `--no-ui` (or `"no-ui": true` in the `server` object of `basalt_config.json`) disables the dashboard and model controls. A separate `--web-port` also leaves these routes off the API port. When the server is stopped, the tray checks `server.no-ui` and `server.web-port` (also spelled `no_ui` and `web_port`) before starting it for a load. **Start server** and monitoring remain available. The tray explains why **Web UI**, **Load**, **Unload** and **Stop server** are unavailable. Safe stop requires the server's pause and unload routes.
