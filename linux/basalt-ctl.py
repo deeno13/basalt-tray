@@ -237,12 +237,25 @@ def read_config(root: Path) -> dict[str, Any]:
         return {}
 
 
+def _config_port(value: Any) -> int | None:
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError:
+            return None
+    return value if type(value) is int and 0 <= value <= 65535 else None
+
+
+def _option_name(key: str) -> str:
+    return key.strip().lower().replace("_", "-").removeprefix("--")
+
+
 def server_port_from_config(cfg: dict[str, Any]) -> int:
     server = cfg.get("server")
     if isinstance(server, dict):
-        port = server.get("port")
-        if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
-            return port
+        for key, value in server.items():
+            if _option_name(key) == "port":
+                return _config_port(value) or DEFAULT_PORT
     return DEFAULT_PORT
 
 
@@ -251,15 +264,12 @@ def api_only_from_config(cfg: dict[str, Any]) -> bool:
     if not isinstance(server, dict):
         return False
     for key, value in server.items():
-        name = key.strip().lower().replace("_", "-").removeprefix("--")
+        name = _option_name(key)
         if name == "no-ui" and value is True:
             return True
         if name == "web-port":
-            try:
-                port = int(str(value))
-            except ValueError:
-                continue
-            if 0 <= port <= 65535 and port != server_port_from_config(cfg):
+            port = _config_port(value)
+            if port is not None and port != server_port_from_config(cfg):
                 return True
     return False
 
@@ -774,15 +784,31 @@ def cmdline_matches_basalt(argv: list[str], engine: Path, config: Path) -> bool:
     return has_module and has_engine and has_config
 
 
+def _proc_entries(path: Path, deadline: float):
+    # Stream both processes and descriptors. Never use a partial owner match
+    # when the termination window expires during either scan.
+    try:
+        directory = os.scandir(path)
+    except OSError:
+        return  # A process may be inaccessible or already gone.
+    with directory as entries:
+        for entry in entries:
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            yield entry
+
+
 class LinuxProcessControl:
     """Linux /proc port-owner lookup, detached server launch, and SIGTERM stop."""
 
     def __init__(self, proc_root: Path = Path("/proc")) -> None:
         self.proc_root = proc_root
 
-    def port_owner(self, port: int) -> int | None:
+    def port_owner(self, port: int, deadline: float = float("inf")) -> int | None:
         inodes: set[str] = set()
         for rel, is_v6 in (("net/tcp", False), ("net/tcp6", True)):
+            if time.monotonic() >= deadline:
+                return None
             try:
                 text = (self.proc_root / rel).read_text(encoding="utf-8", errors="ignore")
                 inodes.update(_parse_proc_net_inodes(text, port, ipv6=is_v6))
@@ -794,31 +820,23 @@ class LinuxProcessControl:
         targets = {f"socket:[{ino}]" for ino in inodes}
         owner: int | None = None
         try:
-            entries = list(self.proc_root.iterdir())
+            for entry in _proc_entries(self.proc_root, deadline):
+                if not entry.name.isdigit():
+                    continue
+                for fd in _proc_entries(Path(entry.path) / "fd", deadline):
+                    try:
+                        if os.readlink(fd) not in targets:
+                            continue
+                    except OSError:
+                        continue
+                    pid = int(entry.name)
+                    if owner is not None and owner != pid:
+                        return None  # ambiguous listener
+                    owner = pid
+                    break
         except OSError:
             return None
-        for entry in entries:
-            if not entry.name.isdigit():
-                continue
-            pid = int(entry.name)
-            fd_dir = entry / "fd"
-            try:
-                fds = list(fd_dir.iterdir())
-            except OSError:
-                continue
-            matched = False
-            for fd in fds:
-                try:
-                    if os.readlink(fd) in targets:
-                        matched = True
-                        break
-                except OSError:
-                    continue
-            if matched:
-                if owner is not None and owner != pid:
-                    return None  # ambiguous listener
-                owner = pid
-        return owner
+        return owner if time.monotonic() < deadline else None
 
     def claim(self, port: int, engine: Path, config: Path) -> int | None:
         pid = self.port_owner(port)
@@ -857,12 +875,12 @@ class LinuxProcessControl:
             return False
 
     def kill(self, pid: int, port: int, deadline: float) -> bool:
-        if self.port_owner(port) != pid or time.monotonic() >= deadline:
+        if self.port_owner(port, deadline) != pid or time.monotonic() >= deadline:
             return False
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
-            return self.port_owner(port) != pid
+            return self.port_owner(port, deadline) != pid and time.monotonic() < deadline
         except OSError:
             return False
         while (remaining := deadline - time.monotonic()) > 0:

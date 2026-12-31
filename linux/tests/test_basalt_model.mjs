@@ -55,6 +55,15 @@ test("parseConfig strips // comments, enforces bounds, and preserves URLs", () =
   assert.deepEqual([...cfg.models], ["http://not-a-comment", "valid-model"]);
 });
 
+test("parseConfig reads a string API port separately from the web port", () => {
+  for (const key of ["port", " --PORT "]) {
+    assert.equal(Model.parseConfig(JSON.stringify({ server: { [key]: "9123", "web-port": 8080 } })).port, 9123);
+  }
+  for (const port of [true, false, "0", "65536", "1.5"]) {
+    assert.equal(Model.parseConfig(JSON.stringify({ server: { port } })).port, 8080);
+  }
+});
+
 test("parseConfig rejects oversized configs and caps model list", () => {
   const huge = " ".repeat(Model.MAX_CONFIG_CHARS + 1);
   const res = Model.parseConfig(huge);
