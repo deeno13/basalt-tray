@@ -4,7 +4,7 @@ Basalt Tray ships with first-class native menu-bar integration for **Omarchy (4.
 
 ## Omarchy (Native `omarchy-shell` Plugin)
 
-The Omarchy plugin runs directly inside `omarchy-shell` (no second Quickshell process), adapts live to every Omarchy theme and transparent bar via `Commons.Color` and `Style` tokens, and polls `127.0.0.1` in-process with zero subprocess spawning per tick.
+The Omarchy plugin runs directly inside `omarchy-shell` (no second Quickshell process), adapts live to every Omarchy theme and transparent bar via `Commons.Color` and `Style` tokens, and polls `127.0.0.1` via `linux/basalt-ctl.py` with streaming response size caps and per-action deadlines.
 
 ### Dependencies
 

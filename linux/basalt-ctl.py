@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import argparse
 import http.client
+import io
 import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,16 +24,27 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_PORT = 8080
+GET_TIMEOUT_S = 2.5
+POST_TIMEOUT_S = 120.0
+POLL_DEADLINE_S = 5.0
 START_WAIT_S = 90.0
+START_DEADLINE_S = START_WAIT_S
 WAKE_WAIT_S = 30.0
 STOP_WAIT_S = 5.0
+STOP_STEP_TIMEOUT_S = 15.0
+STOP_DEADLINE_S = 45.0
+LOAD_DEADLINE_S = 180.0
+UNLOAD_DEADLINE_S = 30.0
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+READ_CHUNK_BYTES = 64 * 1024
 MAX_CONFIG_BYTES = 1 * 1024 * 1024
 MAX_MODELS = 128
+MAX_GPUS = 32
+MAX_REQUESTS = 1000
 MAX_ALIAS_LEN = 160
 GIB = 1073741824.0
 
-# Result codes matching contract.blood / server.blood
+# Result codes matching contract.blood / server.blood (13-14 are Linux helper extensions)
 OK = 0
 UNREACHABLE = 1
 REFUSED = 2
@@ -39,6 +52,8 @@ NO_PICKER = 3
 UNVERIFIED = 10
 NOT_STOPPED = 11
 STILL_PAUSED = 12
+OVERSIZE = 13
+TIMED_OUT = 14
 
 
 def strip_json_comments(text: str) -> str:
@@ -242,15 +257,144 @@ def model_aliases_from_config(cfg: dict[str, Any]) -> list[str]:
     return aliases
 
 
-class LoopbackClient:
-    """Direct 127.0.0.1 HTTP client (no proxy, no redirects)."""
+class _DeadlineRawIO(io.RawIOBase):
+    """Socket reader that clamps every recv_into call to an overall wall-clock deadline."""
 
-    def request(self, port: int, path: str, body: str = "", timeout: float | None = None) -> tuple[int, str]:
+    def __init__(self, wrapper: _DeadlineSocket) -> None:
+        self._wrapper = wrapper
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: bytearray | memoryview) -> int:
+        return self._wrapper.recv_into(b)
+
+    def close(self) -> None:
+        if not self.closed:
+            super().close()
+            self._wrapper._release_io()
+
+
+class _DeadlineSocket:
+    """Thin socket wrapper enforcing an overall deadline across send, headers, and body reads."""
+
+    def __init__(self, sock: socket.socket, deadline: float, now_fn=time.monotonic) -> None:
+        self._sock = sock
+        self._deadline = deadline
+        self._now = now_fn
+        self._io_refs = 0
+        self._closed = False
+
+    def _arm(self) -> None:
+        rem = self._deadline - self._now()
+        if rem <= 0:
+            raise TimeoutError("request deadline exceeded")
+        self._sock.settimeout(rem)
+
+    def send(self, data: bytes, flags: int = 0) -> int:
+        self._arm()
+        return self._sock.send(data, flags)
+
+    def sendall(self, data: bytes, flags: int = 0) -> None:
+        view = memoryview(data)
+        sent = 0
+        total = len(view)
+        while sent < total:
+            self._arm()
+            n = self._sock.send(view[sent:], flags)
+            if n <= 0:
+                raise OSError("socket connection broken")
+            sent += n
+
+    def recv(self, bufsize: int, flags: int = 0) -> bytes:
+        self._arm()
+        return self._sock.recv(bufsize, flags)
+
+    def recv_into(self, buffer: Any, nbytes: int = 0, flags: int = 0) -> int:
+        self._arm()
+        return self._sock.recv_into(buffer, nbytes, flags)
+
+    def makefile(self, mode: str = "r", buffering: int | None = None, *args: Any, **kwargs: Any) -> Any:
+        if "b" in mode and "r" in mode:
+            self._io_refs += 1
+            return io.BufferedReader(_DeadlineRawIO(self))
+        return self._sock.makefile(mode, buffering, *args, **kwargs)
+
+    def _release_io(self) -> None:
+        self._io_refs = max(0, self._io_refs - 1)
+        if self._closed and self._io_refs == 0:
+            self._sock.close()
+
+    def close(self) -> None:
+        self._closed = True
+        if self._io_refs == 0:
+            self._sock.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sock, name)
+
+
+class _DeadlineHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection bound to an absolute monotonic deadline."""
+
+    def __init__(self, host: str, port: int, *, timeout: float, deadline: float, now_fn=time.monotonic) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self._deadline = deadline
+        self._now = now_fn
+
+    def connect(self) -> None:
+        rem = self._deadline - self._now()
+        if rem <= 0:
+            raise TimeoutError("request deadline exceeded")
+        self.timeout = rem
+        super().connect()
+        if self.sock is not None:
+            self.sock = _DeadlineSocket(self.sock, self._deadline, self._now)
+
+
+class LoopbackClient:
+    """Direct 127.0.0.1 HTTP client (no proxy, no redirects, streaming size & deadline bounds)."""
+
+    def request(
+        self,
+        port: int,
+        path: str,
+        body: str = "",
+        timeout: float | None = None,
+        *,
+        deadline: float | None = None,
+        max_bytes: int = MAX_RESPONSE_BYTES,
+        chunk_size: int = READ_CHUNK_BYTES,
+        now_fn=time.monotonic,
+    ) -> tuple[int, str]:
         is_post = bool(body)
-        effective_timeout = timeout if timeout is not None else (300.0 if is_post else 2.5)
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=effective_timeout)
+        base_timeout = timeout if timeout is not None else (POST_TIMEOUT_S if is_post else GET_TIMEOUT_S)
+        now = now_fn()
+        if deadline is not None:
+            remaining = deadline - now
+            if remaining <= 0 or base_timeout <= 0:
+                return TIMED_OUT, ""
+            effective_timeout = min(base_timeout, remaining)
+            req_deadline = min(now + effective_timeout, deadline)
+        else:
+            if base_timeout <= 0:
+                return TIMED_OUT, ""
+            effective_timeout = base_timeout
+            req_deadline = now + effective_timeout
+
+        conn = _DeadlineHTTPConnection(
+            "127.0.0.1",
+            port,
+            timeout=effective_timeout,
+            deadline=req_deadline,
+            now_fn=now_fn,
+        )
+        resp: http.client.HTTPResponse | None = None
         try:
-            headers = {"User-Agent": "Basalt-Tray-Linux"}
+            headers = {
+                "User-Agent": "Basalt-Tray-Linux",
+                "Accept-Encoding": "identity",
+            }
             if is_post:
                 headers["Content-Type"] = "application/json"
                 payload = body.encode("utf-8")
@@ -260,17 +404,68 @@ class LoopbackClient:
             resp = conn.getresponse()
             if resp.status != 200:
                 return REFUSED, ""
-            raw = resp.read(MAX_RESPONSE_BYTES + 1)
-            if len(raw) > MAX_RESPONSE_BYTES:
-                return REFUSED, ""
+
+            cl_header = resp.getheader("Content-Length")
+            if cl_header is not None:
+                try:
+                    if int(cl_header.strip()) > max_bytes:
+                        return OVERSIZE, ""
+                except ValueError:
+                    pass
+
+            chunks: list[bytes] = []
+            total = 0
+            step_size = max(1, chunk_size)
+            while True:
+                if req_deadline - now_fn() <= 0:
+                    return TIMED_OUT, ""
+                to_read = min(step_size, (max_bytes + 1) - total)
+                if to_read <= 0:
+                    return OVERSIZE, ""
+                chunk = resp.read1(to_read)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    return OVERSIZE, ""
+                chunks.append(chunk)
+
+            raw = b"".join(chunks)
             try:
                 return OK, raw.decode("utf-8")
             except UnicodeDecodeError:
                 return REFUSED, ""
+        except TimeoutError:
+            return TIMED_OUT, ""
         except (OSError, http.client.HTTPException):
+            if req_deadline - now_fn() <= 0:
+                return TIMED_OUT, ""
             return UNREACHABLE, ""
         finally:
+            if resp is not None:
+                resp.close()
             conn.close()
+
+
+def _request_bounded(
+    client: Any,
+    port: int,
+    path: str,
+    body: str,
+    step_timeout: float,
+    deadline: float,
+    now_fn=time.monotonic,
+) -> tuple[int, str]:
+    remaining = deadline - now_fn()
+    if remaining <= 0:
+        return TIMED_OUT, ""
+    effective = min(step_timeout, remaining)
+    if isinstance(client, LoopbackClient):
+        return client.request(port, path, body, timeout=effective, deadline=deadline, now_fn=now_fn)
+    code, resp_body = client.request(port, path, body, timeout=effective)
+    if code == OK and now_fn() > deadline:
+        return TIMED_OUT, ""
+    return code, resp_body
 
 
 def parse_models_response(text: str) -> tuple[int, list[dict[str, Any]]]:
@@ -366,7 +561,7 @@ def poll_figures(body: str, name: str) -> dict[str, Any]:
     watts: float | None = None
     watts_cap: float | None = None
 
-    for g in gpus:
+    for g in gpus[:MAX_GPUS]:
         if not isinstance(g, dict):
             continue
         used += _uint(g.get("mem_used")) or 0
@@ -388,6 +583,7 @@ def poll_figures(body: str, name: str) -> dict[str, Any]:
     reqs = data.get("requests")
     if not isinstance(reqs, list):
         reqs = []
+    reqs = reqs[:MAX_REQUESTS]
 
     live_decode = _num(live.get("tok_s"))
     decode = live_decode if (live_decode is not None and live_decode > 0.0) else None
@@ -614,7 +810,7 @@ class LinuxProcessControl:
         except OSError:
             return False
 
-    def kill(self, pid: int, port: int) -> bool:
+    def kill(self, pid: int, port: int, wait_s: float = STOP_WAIT_S) -> bool:
         if self.port_owner(port) != pid:
             return False
         try:
@@ -623,11 +819,14 @@ class LinuxProcessControl:
             return self.port_owner(port) != pid
         except OSError:
             return False
-        deadline = time.monotonic() + STOP_WAIT_S
+        deadline = time.monotonic() + max(0.0, wait_s)
         while time.monotonic() < deadline:
             if not (self.proc_root / str(pid)).exists():
                 return True
-            time.sleep(0.1)
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            time.sleep(min(0.1, rem))
         return not (self.proc_root / str(pid)).exists()
 
 
@@ -638,26 +837,100 @@ def ensure_ready(
     proc: LinuxProcessControl,
     sleep_fn=time.sleep,
     now_fn=time.monotonic,
+    deadline_s: float = START_DEADLINE_S,
+    deadline: float | None = None,
 ) -> int:
-    code, body = client.request(port, "/v1/models")
+    total_deadline = deadline if deadline is not None else (now_fn() + deadline_s)
+    code, body = _request_bounded(client, port, "/v1/models", "", GET_TIMEOUT_S, total_deadline, now_fn)
     if code == OK:
         mcode, _ = parse_models_response(body)
         return OK if mcode == OK else REFUSED
-    if code == REFUSED:
-        return REFUSED
+    if code in (REFUSED, OVERSIZE, TIMED_OUT):
+        return code
+
+    if now_fn() >= total_deadline:
+        return TIMED_OUT
 
     if not proc.launch(root, engine_path_for(root), config_path_for(root)):
         return REFUSED
 
-    deadline = now_fn() + START_WAIT_S
-    while now_fn() < deadline:
-        sleep_fn(0.5)
-        pcode, pbody = client.request(port, "/v1/models")
+    saw_timeout = False
+    while True:
+        rem = total_deadline - now_fn()
+        if rem <= 0:
+            break
+        sleep_fn(min(0.5, rem))
+        rem = total_deadline - now_fn()
+        if rem <= 0:
+            break
+        pcode, pbody = _request_bounded(client, port, "/v1/models", "", GET_TIMEOUT_S, total_deadline, now_fn)
         if pcode == OK:
             mcode, _ = parse_models_response(pbody)
             if mcode == OK:
                 return OK
-    return UNREACHABLE
+        elif pcode == OVERSIZE:
+            return OVERSIZE
+        elif pcode == TIMED_OUT:
+            saw_timeout = True
+    return TIMED_OUT if saw_timeout else UNREACHABLE
+
+
+def load_model(
+    port: int,
+    root: Path,
+    alias: str,
+    client: LoopbackClient,
+    proc: LinuxProcessControl,
+    sleep_fn=time.sleep,
+    now_fn=time.monotonic,
+    deadline_s: float = LOAD_DEADLINE_S,
+) -> int:
+    deadline = now_fn() + deadline_s
+    start_deadline = min(deadline, now_fn() + START_DEADLINE_S)
+    code = ensure_ready(
+        port,
+        root,
+        client,
+        proc,
+        sleep_fn=sleep_fn,
+        now_fn=now_fn,
+        deadline=start_deadline,
+    )
+    if code != OK:
+        return code
+    rem = deadline - now_fn()
+    if rem <= 0:
+        return TIMED_OUT
+    code, _ = _request_bounded(
+        client,
+        port,
+        "/v1/load",
+        json.dumps({"model": alias}),
+        rem,
+        deadline,
+        now_fn,
+    )
+    return code
+
+
+def unload_model(
+    port: int,
+    alias: str,
+    client: LoopbackClient,
+    now_fn=time.monotonic,
+    deadline_s: float = UNLOAD_DEADLINE_S,
+) -> int:
+    deadline = now_fn() + deadline_s
+    code, _ = _request_bounded(
+        client,
+        port,
+        "/v1/unload",
+        json.dumps({"model": alias}),
+        deadline_s,
+        deadline,
+        now_fn,
+    )
+    return code
 
 
 def stop_server(
@@ -667,12 +940,16 @@ def stop_server(
     proc: LinuxProcessControl,
     sleep_fn=time.sleep,
     now_fn=time.monotonic,
+    deadline_s: float = STOP_DEADLINE_S,
 ) -> int:
+    deadline = now_fn() + deadline_s
     pid = proc.claim(port, engine_path_for(root), config_path_for(root))
     if pid is None:
         return UNVERIFIED
 
-    code, body = client.request(port, "/v1/models")
+    code, body = _request_bounded(client, port, "/v1/models", "", GET_TIMEOUT_S, deadline, now_fn)
+    if code in (TIMED_OUT, OVERSIZE):
+        return code
     if code != OK:
         return UNVERIFIED
     mcode, rows = parse_models_response(body)
@@ -685,11 +962,31 @@ def stop_server(
             return NOT_STOPPED
         if status_val == "loaded":
             payload = json.dumps({"model": row["id"]})
-            ucode, ubody = client.request(port, "/v1/unload", payload)
+            ucode, ubody = _request_bounded(
+                client,
+                port,
+                "/v1/unload",
+                payload,
+                STOP_STEP_TIMEOUT_S,
+                deadline,
+                now_fn,
+            )
+            if ucode == TIMED_OUT:
+                return TIMED_OUT
             if ucode != OK or not ubody:
                 return NOT_STOPPED
 
-    pcode, pbody = client.request(port, "/pause", '{"unload":true}')
+    pcode, pbody = _request_bounded(
+        client,
+        port,
+        "/pause",
+        '{"unload":true}',
+        STOP_STEP_TIMEOUT_S,
+        deadline,
+        now_fn,
+    )
+    if pcode == TIMED_OUT and now_fn() >= deadline:
+        return TIMED_OUT
     unload_state = "unknown"
     if pcode == OK and pbody:
         try:
@@ -700,41 +997,80 @@ def stop_server(
             pass
 
     if unload_state in ("unloaded", "not loaded"):
-        if proc.kill(pid, port):
+        rem_kill = max(0.0, deadline - now_fn())
+        killed = (
+            proc.kill(pid, port, wait_s=min(STOP_WAIT_S, rem_kill))
+            if isinstance(proc, LinuxProcessControl)
+            else proc.kill(pid, port)
+        )
+        if killed:
             return OK
 
-    deadline = now_fn() + WAKE_WAIT_S
-    while now_fn() < deadline:
-        wcode, wbody = client.request(port, "/wake", "{}")
+    wake_deadline = min(deadline, now_fn() + WAKE_WAIT_S)
+    while now_fn() < wake_deadline:
+        rem = wake_deadline - now_fn()
+        if rem <= 0:
+            break
+        wcode, wbody = _request_bounded(
+            client,
+            port,
+            "/wake",
+            "{}",
+            min(GET_TIMEOUT_S, rem),
+            wake_deadline,
+            now_fn,
+        )
         if wcode == OK and wbody:
             return NOT_STOPPED
-        sleep_fn(1.0)
+        rem = wake_deadline - now_fn()
+        if rem <= 0:
+            break
+        sleep_fn(min(1.0, rem))
     return STILL_PAUSED
 
 
-def poll_status(port: int, client: LoopbackClient) -> dict[str, Any]:
-    code, body = client.request(port, "/v1/models")
+def poll_status(
+    port: int,
+    client: LoopbackClient,
+    now_fn=time.monotonic,
+    deadline_s: float = POLL_DEADLINE_S,
+) -> dict[str, Any]:
+    deadline = now_fn() + deadline_s
+    code, body = _request_bounded(client, port, "/v1/models", "", GET_TIMEOUT_S, deadline, now_fn)
     if code == UNREACHABLE:
-        return {"code": UNREACHABLE, "phase": "stopped", "loaded": "", "figures": None}
+        return {"code": UNREACHABLE, "phase": "stopped", "loaded": "", "figures": None, "message": ""}
+    if code in (OVERSIZE, TIMED_OUT):
+        return {
+            "code": code,
+            "phase": "unavailable",
+            "loaded": "",
+            "figures": None,
+            "message": error_message(code),
+        }
     if code != OK:
-        return {"code": REFUSED, "phase": "unavailable", "loaded": "", "figures": None}
+        return {"code": REFUSED, "phase": "unavailable", "loaded": "", "figures": None, "message": ""}
     mcode, rows = parse_models_response(body)
     if mcode != OK:
-        return {"code": REFUSED, "phase": "unavailable", "loaded": "", "figures": None}
+        return {"code": REFUSED, "phase": "unavailable", "loaded": "", "figures": None, "message": ""}
 
     name = active_model(rows)
     figures = blank_figures(name)
-    fcode, fbody = client.request(port, "/metrics")
+    fcode, fbody = _request_bounded(client, port, "/metrics", "", GET_TIMEOUT_S, deadline, now_fn)
+    metrics_msg = ""
     if fcode == OK and fbody:
         try:
             figures = poll_figures(fbody, name)
         except (ValueError, KeyError, TypeError):
             figures = blank_figures(name)
+    elif fcode in (OVERSIZE, TIMED_OUT):
+        metrics_msg = error_message(fcode)
     return {
         "code": OK,
+        "metrics_code": fcode,
         "phase": "loaded" if name else "idle",
         "loaded": name,
         "figures": figures,
+        "message": metrics_msg,
     }
 
 
@@ -775,6 +1111,8 @@ def format_waybar(status: dict[str, Any], port: int, show_rate: bool = False) ->
         text = f"{icon} {_fmt_rate(figs['decode'])} t/s"
 
     lines = [f"Basalt ({port}) — {headline}"]
+    if status.get("message"):
+        lines.append(str(status["message"]))
     if figs and figs.get("ok"):
         lines.append(
             f"VRAM {_fmt_gib(figs['vram_used'])}/{_fmt_gib(figs['vram_total'])} GiB  ·  "
@@ -802,6 +1140,8 @@ def error_message(code: int) -> str:
         NOT_STOPPED: "Could not stop safely. Check for active requests and try again.",
         STILL_PAUSED: "Basalt may still be paused. Resume it in the Web UI after active requests finish.",
         UNREACHABLE: "Could not reach Basalt. Check the server log and configured port.",
+        OVERSIZE: "Basalt returned an oversized response. Check the configured port and server.",
+        TIMED_OUT: "Basalt took too long to respond. Controls were unlocked; check the server logs.",
     }.get(code, "Basalt did not complete the request. Check the config and logs.")
 
 
@@ -962,6 +1302,10 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(format_waybar(status, port, show_rate=args.rate)))
             return OK
         print(json.dumps(status))
+        if status["code"] in (OVERSIZE, TIMED_OUT):
+            return status["code"]
+        if status.get("metrics_code") in (OVERSIZE, TIMED_OUT):
+            return status["metrics_code"]
         return OK
 
     if args.cmd == "start":
@@ -975,14 +1319,12 @@ def main(argv: list[str] | None = None) -> int:
         return code
 
     if args.cmd == "load":
-        code = ensure_ready(port, root, client, proc)
-        if code == OK:
-            code, _ = client.request(port, "/v1/load", json.dumps({"model": args.alias}))
+        code = load_model(port, root, args.alias, client, proc)
         print(json.dumps({"code": code, "message": error_message(code)}))
         return code
 
     if args.cmd == "unload":
-        code, _ = client.request(port, "/v1/unload", json.dumps({"model": args.alias}))
+        code = unload_model(port, args.alias, client)
         print(json.dumps({"code": code, "message": error_message(code)}))
         return code
 
