@@ -150,12 +150,14 @@ BASALT_TRAY_ROOT="$HOME/Basalt" python3 linux/basalt-ctl.py status
 
 | Engine | Status | Notes |
 | :--- | :--- | :--- |
-| [Basalt-Ada v0.12.0-ada.3](https://github.com/KurrynDev13/Basalt-Ada/tree/v0.12.0-ada.3) | **Source and fixtures** | Shared port and [API-only mode](https://github.com/KurrynDev13/Basalt-Ada/blob/v0.12.0-ada.3/serve/handler_server.py#L109). No live GPU test. |
+| [Basalt-Ada v0.12.0-ada.3](https://github.com/KurrynDev13/Basalt-Ada/tree/v0.12.0-ada.3) | **Windows server checked** | Shared port and [API-only mode](https://github.com/KurrynDev13/Basalt-Ada/blob/v0.12.0-ada.3/serve/handler_server.py#L109) via CLI and config. Simulated model switching. No live GPU test. |
 | [Basalt v0.12.0](https://github.com/jesdga95/basalt/tree/v0.12.0) | **Source and fixtures** | [Listener routes](https://github.com/jesdga95/basalt/blob/v0.12.0/serve/handler.py#L109), model aliases and startup metrics recovery. No live GPU test. |
 | [Basalt-Ada v0.11.0-ada.3](https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.11.0-ada.3) | **Tested** | Verified on Windows x64; Linux helper & `/proc` verification unit-tested |
 | [Basalt v0.11.0](https://github.com/jesdga95/basalt/tree/v0.11.0) | **Unverified** | Matching [HTTP routes](https://github.com/jesdga95/basalt/blob/v0.11.0/serve/handler.py) and [config options](https://github.com/jesdga95/basalt/blob/v0.11.0/docs/configuration/index.md); community testing welcome on Blackwell (Windows & Linux) |
 
-Full control requires the local API and Web UI on the same port without authentication. The 0.12 checks use tagged source, an in-memory Windows test server and a loopback HTTP fixture on Linux. They cover load → unload → load with named aliases.
+Full control requires the local API and Web UI on the same port without authentication. The 0.12 checks include tagged source, an in-memory Windows test server and a Linux loopback fixture.
+
+On Windows, we also ran the installed Ada server with `--lazy` on isolated loopback ports. The Python helper and separate WinHTTP probes confirmed routing and metrics recovery. The stock `--mock-engine` returned HTTP 200 with `"status":"unsupported"` on unload. A stateful test backend exercised load → unload → load with named aliases. These checks did not exercise the desktop UI or load GPU weights.
 
 ### Adapters and shared engines
 
@@ -165,7 +167,7 @@ Choose the adapter in each client request with `"model": "Qwen4-agent"`. Loading
 
 ### API-only mode
 
-Basalt-Ada's `--no-ui` (or `"no-ui": true` in the `server` object of `basalt_config.json`) disables the dashboard and model controls. A separate `--web-port` also leaves these routes off the API port. You can still start the lazy server and monitor models and metrics. The tray explains why **Web UI**, **Load**, **Unload** and **Stop server** are unavailable. Safe stop requires the server's pause and unload routes.
+Basalt-Ada's `--no-ui` (or `"no-ui": true` in the `server` object of `basalt_config.json`) disables the dashboard and model controls. A separate `--web-port` also leaves these routes off the API port. When the server is stopped, the tray checks `server.no-ui` and `server.web-port` (also spelled `no_ui` and `web_port`) before starting it for a load. **Start server** and monitoring remain available. The tray explains why **Web UI**, **Load**, **Unload** and **Stop server** are unavailable. Safe stop requires the server's pause and unload routes.
 
 To restore controls, let active requests finish and stop Basalt from the terminal or service that launched it. Remove `--no-ui` and set `server.no-ui` (also spelled `server.no_ui`) to `false` or remove it. For a split listener, remove `web-port` and `web-host` from the launch options and config. Restart with the Web UI and API on the same loopback port.
 
@@ -175,7 +177,7 @@ To restore controls, let active requests finish and stop Basalt from the termina
 - **Polling:** Every 3 seconds, polls `GET /v1/models` and (best-effort) `GET /metrics`. The first loaded row identifies the displayed engine. A listed `parent` identifies the shared base for status and safe stop. Rows without that link retain their own names, including on 0.11.x. The tray reads metrics once per poll. A startup `503` from `/metrics` leaves model status intact. The next poll retries automatically.
 - **Checking controls:** Before opening the Web UI or using a control, the tray checks `OPTIONS /v1/load`. A `204` takes precedence over the config. A `404` paired with a `204` from `OPTIONS /v1/models` identifies an API-only port even when the flag was supplied on the command line. Inconclusive results fall back to the config.
 - **Starting the server:** **Start server** launches `bin/basalt serve --config <absolute config path> --lazy` (`bin\basalt.exe` on Windows) in your Basalt folder. Server output is logged to `~/.cache/basalt/tray-server.log` (`%USERPROFILE%\.cache\basalt\tray-server.log` on Windows) alongside Basalt's engine logs.
-- **Loading & unloading:** Sends `POST /v1/load` and `POST /v1/unload` with `{"model":"<alias>"}`. Unloading keeps the listener running.
+- **Loading & unloading:** Sends `POST /v1/load` and `POST /v1/unload` with `{"model":"<alias>"}`. Unloading keeps the listener running. If the server reports an unsupported unload, the tray reports failure and a stop attempt ends before pause or termination.
 - **Stopping the server safely:** Because this Basalt release has no HTTP shutdown route, **Stop server** verifies a matching local Python `-m serve.server` process with your installation's `--engine-bin` and `--config` arguments (via `/proc` on Linux or `GetExtendedTcpTable` + `NtQueryInformationProcess` on Windows). It requests unload, sends `POST /pause` with `{"unload":true}`, waits for confirmation, and only then terminates the verified listener (`SIGTERM` on Linux). If pause or stop fails, it sends `POST /wake` with `{}` to resume admission; unverified listeners are left untouched.
 - **Preferences & single instance:** Stores view and folder preferences under `~/.config/basalt-tray/config.json` on Linux (XDG) or `HKCU\Software\BasaltTray` on Windows.
 

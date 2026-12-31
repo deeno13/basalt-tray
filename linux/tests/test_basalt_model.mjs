@@ -31,6 +31,15 @@ test("DEFAULT_STRINGS covers every key in i18n/en.json so raw keys can never ren
   }
 });
 
+test("only a successful Web UI retry clears the Web UI warning", () => {
+  const error = JSON.stringify({ code: 15, message: "API-only port" });
+  assert.equal(Model.webUiWarning("open-web", 15, error, false), "API-only port");
+  assert.equal(Model.webUiWarning("open-web", 0, "", true), "");
+  assert.equal(Model.webUiWarning("open-web", 0, "", false), null);
+  assert.equal(Model.webUiWarning("open-web", 2, "", true), null);
+  assert.equal(Model.webUiWarning("open-config", 0, "", true), null);
+});
+
 test("parseConfig strips // comments, enforces bounds, and preserves URLs", () => {
   const raw = `{
     // header comment
@@ -41,7 +50,7 @@ test("parseConfig strips // comments, enforces bounds, and preserves URLs", () =
       { "alias": "valid-model" }
     ]
   }`;
-  const cfg = Model.parseConfig(raw);
+  const cfg = Model.parseConfig("\uFEFF" + raw);
   assert.equal(cfg.port, 9123);
   assert.deepEqual([...cfg.models], ["http://not-a-comment", "valid-model"]);
 });
