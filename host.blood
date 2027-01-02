@@ -12,6 +12,7 @@ priv struct Invalid {}
 priv service Server {
     /// Sends one request over loopback. A body makes it a POST.
     fn request(port: u16, path: str, body: str) -> str fails { Offline, Invalid };
+    fn options(port: u16, path: str) -> u32;
     /// Starts the installed server without waiting for it to answer.
     fn launch() -> bool;
     /// Pins the process that listens on the port, or returns 0 when it is not this installation.
@@ -26,7 +27,14 @@ priv service Server {
 }
 
 priv layer Server.Live: Server needs { Net, std.sys.Env, std.sys.Fs } {
-    fn request(port: u16, path: str, body: str) -> str fails { Offline, Invalid } { http(port, path, body)? }
+    fn request(port: u16, path: str, body: str) -> str fails { Offline, Invalid } {
+        let (_, text) = http(port, path, body, false)?
+        text
+    }
+    fn options(port: u16, path: str) -> u32 {
+        let (status, _) = http(port, path, "", true) ?? return 0
+        status
+    }
     fn launch() -> bool {
         let root = live_root()
         let cmd = "\"${engine_path(root)}\" serve --config \"${config_path(root)}\" --lazy"
@@ -78,8 +86,8 @@ priv extern service Net {
 
 priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
 
-/// Synchronous WinHTTP is confined to the two worker slots. Never use a proxy or follow redirects.
-priv fn http(port: u16, path: str, body: str) -> str needs { Net } fails { Offline, Invalid } {
+/// Synchronous WinHTTP stays on workers. Never use a proxy or follow redirects.
+priv fn http(port: u16, path: str, body: str, options: bool) -> (u32, str) needs { Net } fails { Offline, Invalid } {
     let session = Net.open(wide("Basalt-Ada Tray"), 1, 0, 0, 0)
     if session == 0 { fail Invalid {} }
     defer Net.close(session)
@@ -87,7 +95,8 @@ priv fn http(port: u16, path: str, body: str) -> str needs { Net } fails { Offli
     if conn == 0 { fail Invalid {} }
     defer Net.close(conn)
     let post = !body.is_empty()
-    let req = Net.request(conn, wide(if post { "POST" } else { "GET" }), wide(path), 0, 0, 0, 0)
+    let verb = if options { "OPTIONS" } else if post { "POST" } else { "GET" }
+    let req = Net.request(conn, wide(verb), wide(path), 0, 0, 0, 0)
     if req == 0 { fail Invalid {} }
     defer Net.close(req)
     let policy: u32 = 0 // WINHTTP_OPTION_REDIRECT_POLICY_NEVER
@@ -101,7 +110,9 @@ priv fn http(port: u16, path: str, body: str) -> str needs { Net } fails { Offli
     if Net.receive(req, 0) == 0 { fail Invalid {} }
     let status: u32 = 0
     let size: u32 = 4
-    if Net.query(req, 0x20000013, 0, mut status, mut size, 0) == 0 || status != 200 { fail Invalid {} }
+    if Net.query(req, 0x20000013, 0, mut status, mut size, 0) == 0 { fail Invalid {} }
+    if options { return (status, "") }
+    if status != 200 { fail Invalid {} }
     let data = std.bytes.Bytes.new()
     let buf = Vec.filled<u8>(8192, 0)
     loop {
@@ -111,7 +122,8 @@ priv fn http(port: u16, path: str, body: str) -> str needs { Net } fails { Offli
         data.push_bytes(buf[0..count.to_u64()])
         if data.len() > 4194304 { fail Invalid {} }
     }
-    data.to_str() catch { std.Malformed {} => fail Invalid {} }
+    let text = data.to_str() catch { std.Malformed {} => fail Invalid {} }
+    (status, text)
 }
 
 priv fn keep(_bytes: Vec<u8>) {}
@@ -121,8 +133,9 @@ priv fn keep(_bytes: Vec<u8>) {}
 pub fn tray_work(kind: u32, input: [u8], mut output: [u8]) -> u32 {
     provide { Net, Server.Live, std.sys.Host } {
         // Use one port throughout a job, including listener verification and shutdown.
-        let port = server_port(config_text_at(live_root()))
+        let config = config_text_at(live_root())
+        let port = server_port(config)
         let alias = std.text.from_utf8_slice(input) ?? ""
-        finish(port, kind, alias, mut output)
+        finish(port, kind != POLL && kind != START && configured_api_only(config), kind, alias, mut output)
     }
 }

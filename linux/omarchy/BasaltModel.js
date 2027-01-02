@@ -24,6 +24,7 @@ var CODE_UNREACHABLE = 1
 var CODE_REFUSED = 2
 var CODE_OVERSIZE = 13
 var CODE_TIMED_OUT = 14
+var CODE_API_ONLY = 15
 
 // Watchdog deadlines (ms) slightly above linux/basalt-ctl.py internal deadlines
 // so the helper reports structured errors first while the shell never hangs.
@@ -139,6 +140,19 @@ function sanitizePlainText(value, maxLen) {
   return s
 }
 
+// null leaves the current banner alone. Only a successful retry clears our warning.
+function webUiWarning(cmd, exitCode, output, active) {
+  if (cmd !== "open-web") return null
+  if (exitCode === 0) return active ? "" : null
+  if (exitCode !== CODE_API_ONLY) return null
+  try {
+    var message = JSON.parse(output).message
+    return typeof message === "string" ? sanitizePlainText(message) || null : null
+  } catch (e) {
+    return null
+  }
+}
+
 function stripJsonComments(text) {
   var s = String(text || "")
   var out = ""
@@ -174,12 +188,17 @@ function parseConfig(text) {
     return { port: DEFAULT_PORT, models: [] }
   }
   try {
-    var cfg = JSON.parse(stripJsonComments(text))
+    var cfg = JSON.parse(stripJsonComments(text.replace(/^\uFEFF/, "")))
     if (!cfg || typeof cfg !== "object") return { port: DEFAULT_PORT, models: [] }
     var port = DEFAULT_PORT
     if (cfg.server && typeof cfg.server === "object") {
-      var p = cfg.server.port
-      if (typeof p === "number" && Math.floor(p) === p && p >= 1 && p <= 65535) port = p
+      for (var key in cfg.server) {
+        if (key.trim().toLowerCase().replace(/^--/, "") !== "port") continue
+        var p = cfg.server[key]
+        if (typeof p === "string" && /^\d+$/.test(p.trim())) p = Number(p)
+        if (typeof p === "number" && Math.floor(p) === p && p >= 1 && p <= 65535) port = p
+        break
+      }
     }
     var models = []
     if (Array.isArray(cfg.models)) {

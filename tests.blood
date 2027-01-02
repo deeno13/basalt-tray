@@ -36,6 +36,39 @@ test "the web UI uses the configured server port on loopback" {
     assert web_url(port) == "http://127.0.0.1:9123/"
 }
 
+test "API-only config recognizes a true server switch or separate web port" {
+    assert configured_api_only(r#"{"server":{"no-ui":true}}"#)
+    assert configured_api_only(r#"{"server":{" --NO_UI ":true}}"#)
+    assert !configured_api_only(r#"{"no-ui":true,"server":{"no-ui":false},"engine":{"no-ui":true}}"#)
+    assert !configured_api_only(r#"{"server":{"no-ui":"true"}}"#)
+    assert !configured_api_only("{}")
+    assert configured_api_only(r#"{"server":{"web-port":9090}}"#)
+    assert configured_api_only(r#"{"server":{" --WEB_PORT ":"9090"}}"#)
+    assert configured_api_only(r#"{"server":{"web-port":0}}"#)
+    assert !configured_api_only(r#"{"server":{"port":9090,"web-port":9090}}"#)
+    assert !configured_api_only(r#"{"server":{"web-port":false}}"#)
+    assert !configured_api_only(r#"{"server":{"web-port":65536}}"#)
+}
+
+test "config comments preserve quoted URLs, escaped quotes and the control port" {
+    let text = config_json(r#"{ // "no-ui": false
+        "models":[{"alias":"a\"//b https://example.org"}], // slug
+        "server":{"port":9123,"web_port":9124}
+    }// end"#)
+    assert server_port(text) == 9123
+    assert configured_api_only(text)
+    let config = std.json.decode<Config>(text)?
+    assert config.models[0].alias == "a\"//b https://example.org"
+}
+
+test "a string API port is distinct from the default web port" {
+    let config = r#"{"server":{"port":"9123","web-port":8080}}"#
+    assert server_port(config) == 9123
+    assert configured_api_only(config)
+    assert server_port(r#"{"server":{" --PORT ":"9123"}}"#) == 9123
+    assert !configured_api_only(r#"{"server":{"port":"9123","web_port":9123}}"#)
+}
+
 test "an absent or unusable server port falls back to 8080" {
     assert web_url(server_port("")) == "http://127.0.0.1:8080/"
     assert server_port("{}") == 8080
@@ -43,6 +76,8 @@ test "an absent or unusable server port falls back to 8080" {
     assert server_port(r#"{"server":{"port":0}}"#) == 8080
     assert server_port(r#"{"server":{"port":65536}}"#) == 8080
     assert server_port(r#"{"server":{"port":"bad"}}"#) == 8080
+    assert server_port(r#"{"server":{"port":true}}"#) == 8080
+    assert server_port(r#"{"server":{"port":"65536"}}"#) == 8080
 }
 
 test "the selected alias comes from the loaded row, not the first preset" {
@@ -252,6 +287,7 @@ test "a finished command quits, stays or explains its failure" {
     assert said(finished(mut state, STOP_EXIT, UNVERIFIED)).contains("Nothing was stopped")
     assert said(finished(mut state, STOP, NOT_STOPPED)).contains("active requests")
     assert said(finished(mut state, STOP, STILL_PAUSED)).contains("still be paused")
+    assert said(finished(mut state, STOP_EXIT, API_ONLY)).contains("--no-ui")
     assert said(finished(mut state, LOAD, UNREACHABLE)).contains("Could not reach")
     assert said(finished(mut state, LOAD, REFUSED)).contains("did not complete")
 }

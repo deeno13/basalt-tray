@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.deeno13.basalt-tray",
   "name": "Basalt Tray",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": "deeno13",
   "license": "MIT",
   "description": "Live inference telemetry, model switching, and safe local server control for Basalt and Basalt-Ada.",

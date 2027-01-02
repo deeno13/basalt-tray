@@ -33,6 +33,7 @@ WAKE_WAIT_S = 30.0
 STOP_WAIT_S = 5.0
 STOP_STEP_TIMEOUT_S = 15.0
 STOP_DEADLINE_S = 45.0
+WAKE_RESERVE_S = 5.0
 LOAD_DEADLINE_S = 180.0
 UNLOAD_DEADLINE_S = 30.0
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -54,6 +55,7 @@ NOT_STOPPED = 11
 STILL_PAUSED = 12
 OVERSIZE = 13
 TIMED_OUT = 14
+API_ONLY = 15
 
 
 def strip_json_comments(text: str) -> str:
@@ -217,7 +219,7 @@ def parse_config_text(text: str) -> dict[str, Any]:
     if not text.strip():
         return {}
     try:
-        data = json.loads(strip_json_comments(text))
+        data = json.loads(strip_json_comments(text.removeprefix("\ufeff")))
         return data if isinstance(data, dict) else {}
     except (ValueError, TypeError):
         return {}
@@ -235,13 +237,41 @@ def read_config(root: Path) -> dict[str, Any]:
         return {}
 
 
+def _config_port(value: Any) -> int | None:
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError:
+            return None
+    return value if type(value) is int and 0 <= value <= 65535 else None
+
+
+def _option_name(key: str) -> str:
+    return key.strip().lower().replace("_", "-").removeprefix("--")
+
+
 def server_port_from_config(cfg: dict[str, Any]) -> int:
     server = cfg.get("server")
     if isinstance(server, dict):
-        port = server.get("port")
-        if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
-            return port
+        for key, value in server.items():
+            if _option_name(key) == "port":
+                return _config_port(value) or DEFAULT_PORT
     return DEFAULT_PORT
+
+
+def api_only_from_config(cfg: dict[str, Any]) -> bool:
+    server = cfg.get("server")
+    if not isinstance(server, dict):
+        return False
+    for key, value in server.items():
+        name = _option_name(key)
+        if name == "no-ui" and value is True:
+            return True
+        if name == "web-port":
+            port = _config_port(value)
+            if port is not None and port != server_port_from_config(cfg):
+                return True
+    return False
 
 
 def model_aliases_from_config(cfg: dict[str, Any]) -> list[str]:
@@ -355,6 +385,20 @@ class _DeadlineHTTPConnection(http.client.HTTPConnection):
 class LoopbackClient:
     """Direct 127.0.0.1 HTTP client (no proxy, no redirects, streaming size & deadline bounds)."""
 
+    def __init__(self, configured_api_only: bool = False) -> None:
+        self.configured_api_only = configured_api_only
+
+    def api_only(self, port: int, deadline: float, now_fn=time.monotonic) -> bool:
+        # OPTIONS is filtered by listener before any model lookup. A server
+        # rejecting all preflights tells us nothing about its Web UI.
+        status, _ = self.request(port, "/v1/load", options=True, deadline=deadline, now_fn=now_fn)
+        if status == 204:
+            return False
+        if self.configured_api_only or status != 404:
+            return self.configured_api_only
+        status, _ = self.request(port, "/v1/models", options=True, deadline=deadline, now_fn=now_fn)
+        return status == 204
+
     def request(
         self,
         port: int,
@@ -362,6 +406,7 @@ class LoopbackClient:
         body: str = "",
         timeout: float | None = None,
         *,
+        options: bool = False,
         deadline: float | None = None,
         max_bytes: int = MAX_RESPONSE_BYTES,
         chunk_size: int = READ_CHUNK_BYTES,
@@ -400,8 +445,10 @@ class LoopbackClient:
                 payload = body.encode("utf-8")
                 conn.request("POST", path, body=payload, headers=headers)
             else:
-                conn.request("GET", path, headers=headers)
+                conn.request("OPTIONS" if options else "GET", path, headers=headers)
             resp = conn.getresponse()
+            if options:
+                return resp.status, ""
             if resp.status != 200:
                 return REFUSED, ""
 
@@ -728,15 +775,31 @@ def cmdline_matches_basalt(argv: list[str], engine: Path, config: Path) -> bool:
     return has_module and has_engine and has_config
 
 
+def _proc_entries(path: Path, deadline: float):
+    # Stream both processes and descriptors. Never use a partial owner match
+    # when the termination window expires during either scan.
+    try:
+        directory = os.scandir(path)
+    except OSError:
+        return  # A process may be inaccessible or already gone.
+    with directory as entries:
+        for entry in entries:
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            yield entry
+
+
 class LinuxProcessControl:
     """Linux /proc port-owner lookup, detached server launch, and SIGTERM stop."""
 
     def __init__(self, proc_root: Path = Path("/proc")) -> None:
         self.proc_root = proc_root
 
-    def port_owner(self, port: int) -> int | None:
+    def port_owner(self, port: int, deadline: float = float("inf")) -> int | None:
         inodes: set[str] = set()
         for rel, is_v6 in (("net/tcp", False), ("net/tcp6", True)):
+            if time.monotonic() >= deadline:
+                return None
             try:
                 text = (self.proc_root / rel).read_text(encoding="utf-8", errors="ignore")
                 inodes.update(_parse_proc_net_inodes(text, port, ipv6=is_v6))
@@ -748,31 +811,23 @@ class LinuxProcessControl:
         targets = {f"socket:[{ino}]" for ino in inodes}
         owner: int | None = None
         try:
-            entries = list(self.proc_root.iterdir())
+            for entry in _proc_entries(self.proc_root, deadline):
+                if not entry.name.isdigit():
+                    continue
+                for fd in _proc_entries(Path(entry.path) / "fd", deadline):
+                    try:
+                        if os.readlink(fd) not in targets:
+                            continue
+                    except OSError:
+                        continue
+                    pid = int(entry.name)
+                    if owner is not None and owner != pid:
+                        return None  # ambiguous listener
+                    owner = pid
+                    break
         except OSError:
             return None
-        for entry in entries:
-            if not entry.name.isdigit():
-                continue
-            pid = int(entry.name)
-            fd_dir = entry / "fd"
-            try:
-                fds = list(fd_dir.iterdir())
-            except OSError:
-                continue
-            matched = False
-            for fd in fds:
-                try:
-                    if os.readlink(fd) in targets:
-                        matched = True
-                        break
-                except OSError:
-                    continue
-            if matched:
-                if owner is not None and owner != pid:
-                    return None  # ambiguous listener
-                owner = pid
-        return owner
+        return owner if time.monotonic() < deadline else None
 
     def claim(self, port: int, engine: Path, config: Path) -> int | None:
         pid = self.port_owner(port)
@@ -810,23 +865,19 @@ class LinuxProcessControl:
         except OSError:
             return False
 
-    def kill(self, pid: int, port: int, wait_s: float = STOP_WAIT_S) -> bool:
-        if self.port_owner(port) != pid:
+    def kill(self, pid: int, port: int, deadline: float) -> bool:
+        if self.port_owner(port, deadline) != pid or time.monotonic() >= deadline:
             return False
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
-            return self.port_owner(port) != pid
+            return self.port_owner(port, deadline) != pid and time.monotonic() < deadline
         except OSError:
             return False
-        deadline = time.monotonic() + max(0.0, wait_s)
-        while time.monotonic() < deadline:
+        while (remaining := deadline - time.monotonic()) > 0:
             if not (self.proc_root / str(pid)).exists():
                 return True
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                break
-            time.sleep(min(0.1, rem))
+            time.sleep(min(0.1, remaining))
         return not (self.proc_root / str(pid)).exists()
 
 
@@ -886,6 +937,9 @@ def load_model(
     deadline_s: float = LOAD_DEADLINE_S,
 ) -> int:
     deadline = now_fn() + deadline_s
+    # Avoid launching for a disabled load, but let a live Web UI override the file.
+    if client.configured_api_only and client.api_only(port, deadline, now_fn):
+        return API_ONLY
     start_deadline = min(deadline, now_fn() + START_DEADLINE_S)
     code = ensure_ready(
         port,
@@ -898,6 +952,8 @@ def load_model(
     )
     if code != OK:
         return code
+    if not client.configured_api_only and client.api_only(port, deadline, now_fn):
+        return API_ONLY
     rem = deadline - now_fn()
     if rem <= 0:
         return TIMED_OUT
@@ -913,6 +969,14 @@ def load_model(
     return code
 
 
+def unload_unsupported(body: str) -> bool:
+    try:
+        reply = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(reply, dict) and reply.get("status") == "unsupported"
+
+
 def unload_model(
     port: int,
     alias: str,
@@ -921,7 +985,9 @@ def unload_model(
     deadline_s: float = UNLOAD_DEADLINE_S,
 ) -> int:
     deadline = now_fn() + deadline_s
-    code, _ = _request_bounded(
+    if client.api_only(port, deadline, now_fn):
+        return API_ONLY
+    code, body = _request_bounded(
         client,
         port,
         "/v1/unload",
@@ -930,7 +996,7 @@ def unload_model(
         deadline,
         now_fn,
     )
-    return code
+    return REFUSED if code == OK and unload_unsupported(body) else code
 
 
 def stop_server(
@@ -946,6 +1012,8 @@ def stop_server(
     pid = proc.claim(port, engine_path_for(root), config_path_for(root))
     if pid is None:
         return UNVERIFIED
+    if client.api_only(port, deadline, now_fn):
+        return API_ONLY
 
     code, body = _request_bounded(client, port, "/v1/models", "", GET_TIMEOUT_S, deadline, now_fn)
     if code in (TIMED_OUT, OVERSIZE):
@@ -973,37 +1041,34 @@ def stop_server(
             )
             if ucode == TIMED_OUT:
                 return TIMED_OUT
-            if ucode != OK or not ubody:
+            if ucode != OK or not ubody or unload_unsupported(ubody):
                 return NOT_STOPPED
 
+    # Even a lost /pause response can mean admission is closed. Keep time
+    # for /wake inside the original deadline, including after a failed kill.
+    stop_deadline = deadline - WAKE_RESERVE_S
+    if now_fn() >= stop_deadline:
+        return TIMED_OUT
     pcode, pbody = _request_bounded(
         client,
         port,
         "/pause",
         '{"unload":true}',
         STOP_STEP_TIMEOUT_S,
-        deadline,
+        stop_deadline,
         now_fn,
     )
-    if pcode == TIMED_OUT and now_fn() >= deadline:
-        return TIMED_OUT
     unload_state = "unknown"
     if pcode == OK and pbody:
         try:
             parsed = json.loads(pbody)
             if isinstance(parsed, dict) and isinstance(parsed.get("unload"), str):
                 unload_state = parsed["unload"]
-        except ValueError:
+        except (ValueError, RecursionError):
             pass
 
-    if unload_state in ("unloaded", "not loaded"):
-        rem_kill = max(0.0, deadline - now_fn())
-        killed = (
-            proc.kill(pid, port, wait_s=min(STOP_WAIT_S, rem_kill))
-            if isinstance(proc, LinuxProcessControl)
-            else proc.kill(pid, port)
-        )
-        if killed:
+    if unload_state in ("unloaded", "not loaded") and now_fn() < stop_deadline:
+        if proc.kill(pid, port, min(stop_deadline, now_fn() + STOP_WAIT_S)):
             return OK
 
     wake_deadline = min(deadline, now_fn() + WAKE_WAIT_S)
@@ -1136,6 +1201,7 @@ def format_waybar(status: dict[str, Any], port: int, show_rate: bool = False) ->
 def error_message(code: int) -> str:
     return {
         OK: "",
+        API_ONLY: "This port is API-only. To use the Web UI, change models or stop safely, restart Basalt without --no-ui or --web-port.",
         UNVERIFIED: "Could not verify this Basalt installation owns the configured port. Nothing was stopped.",
         NOT_STOPPED: "Could not stop safely. Check for active requests and try again.",
         STILL_PAUSED: "Basalt may still be paused. Resume it in the Web UI after active requests finish.",
@@ -1256,7 +1322,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = read_config(root)
     port = server_port_from_config(cfg)
     logs = cache_dir()
-    client = LoopbackClient()
+    client = LoopbackClient(api_only_from_config(cfg))
     proc = LinuxProcessControl()
 
     if args.cmd == "config-info":
@@ -1329,6 +1395,9 @@ def main(argv: list[str] | None = None) -> int:
         return code
 
     if args.cmd == "open-web":
+        if client.api_only(port, time.monotonic() + POLL_DEADLINE_S):
+            print(json.dumps({"code": API_ONLY, "message": error_message(API_ONLY)}))
+            return API_ONLY
         return open_target(f"http://127.0.0.1:{port}/")
 
     if args.cmd == "open-config":

@@ -80,8 +80,9 @@ See [linux/waybar/README.md](../linux/waybar/README.md) for a drop-in `custom/ba
 ## Safety & Linux Process Verification
 
 - All HTTP calls connect strictly to `127.0.0.1:<port>` with no proxy and no HTTP redirects.
+- **API-only ports** still support start and monitoring. The helper reports code `15` for unavailable Web UI, load, unload and verified stop actions. Omarchy shows the message in the panel. See [restoring shared-port controls](../README.md#api-only-mode). The 0.12 Linux checks use a loopback fixture without a GPU or running Omarchy desktop.
 - **Start server** launches `<root>/bin/basalt serve --config <abs_config> --lazy` detached from the UI, appending output to `${XDG_CACHE_HOME:-~/.cache}/basalt/tray-server.log`.
-- **Stop server** resolves the listening socket inode from `/proc/net/tcp` and `/proc/net/tcp6`, maps it to a unique PID via `/proc/<pid>/fd/*`, and verifies `/proc/<pid>/cmdline` contains `-m serve.server`, `--engine-bin <engine>`, and `--config <config>` before running `/v1/unload` → `/pause {"unload":true}` → `SIGTERM` (with `/wake {}` recovery if anything refuses or stays busy).
+- **Stop server** resolves the listening socket inode from `/proc/net/tcp` and `/proc/net/tcp6`, maps it to a unique PID via `/proc/<pid>/fd/*`, and verifies `/proc/<pid>/cmdline` contains `-m serve.server`, `--engine-bin <engine>`, and `--config <config>` before running `/v1/unload` → `/pause {"unload":true}` → `SIGTERM`. An unsupported unload ends the attempt before pause. The helper reserves five seconds of the 45-second stop deadline for `/wake` if pause or termination fails. If recovery cannot be confirmed, the helper warns that the server may still be paused.
 
 ## Phase 2 Roadmap: Cross-Distro Desktop Tray (GNOME / KDE / COSMIC / X11)
 

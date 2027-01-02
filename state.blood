@@ -196,6 +196,7 @@ priv fn finished(mut state: State, cmd: u32, code: u32) -> Act {
     state.pending = 0
     if code == 0 { return if cmd == STOP_EXIT { .Quit } else { .Stay } }
     .Warn(match code {
+        API_ONLY => API_ONLY_MESSAGE,
         UNVERIFIED => "Could not verify this Basalt installation owns the configured port. Nothing was stopped.",
         NOT_STOPPED => "Could not stop safely. Check for active requests and try again.",
         STILL_PAUSED => "Basalt may still be paused. Resume it in the Web UI after active requests finish.",

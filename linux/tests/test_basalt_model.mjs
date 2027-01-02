@@ -31,6 +31,15 @@ test("DEFAULT_STRINGS covers every key in i18n/en.json so raw keys can never ren
   }
 });
 
+test("only a successful Web UI retry clears the Web UI warning", () => {
+  const error = JSON.stringify({ code: 15, message: "API-only port" });
+  assert.equal(Model.webUiWarning("open-web", 15, error, false), "API-only port");
+  assert.equal(Model.webUiWarning("open-web", 0, "", true), "");
+  assert.equal(Model.webUiWarning("open-web", 0, "", false), null);
+  assert.equal(Model.webUiWarning("open-web", 2, "", true), null);
+  assert.equal(Model.webUiWarning("open-config", 0, "", true), null);
+});
+
 test("parseConfig strips // comments, enforces bounds, and preserves URLs", () => {
   const raw = `{
     // header comment
@@ -41,9 +50,18 @@ test("parseConfig strips // comments, enforces bounds, and preserves URLs", () =
       { "alias": "valid-model" }
     ]
   }`;
-  const cfg = Model.parseConfig(raw);
+  const cfg = Model.parseConfig("\uFEFF" + raw);
   assert.equal(cfg.port, 9123);
   assert.deepEqual([...cfg.models], ["http://not-a-comment", "valid-model"]);
+});
+
+test("parseConfig reads a string API port separately from the web port", () => {
+  for (const key of ["port", " --PORT "]) {
+    assert.equal(Model.parseConfig(JSON.stringify({ server: { [key]: "9123", "web-port": 8080 } })).port, 9123);
+  }
+  for (const port of [true, false, "0", "65536", "1.5"]) {
+    assert.equal(Model.parseConfig(JSON.stringify({ server: { port } })).port, 8080);
+  }
 });
 
 test("parseConfig rejects oversized configs and caps model list", () => {

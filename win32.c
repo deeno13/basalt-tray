@@ -184,7 +184,7 @@ typedef struct {
     BYTE *input;
     BYTE output[65536];
 } Job;
-static Job jobs[2];
+static Job jobs[3]; // poll, server command, Web UI check
 
 static DWORD WINAPI worker(void *context) {
     Job *j = context;
